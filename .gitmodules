@@ -1,0 +1,9 @@
+[submodule "third_party/LIBERO-PRO"]
+	path = third_party/LIBERO-PRO
+	url = https://github.com/RLinf/LIBERO-PRO
+[submodule "third_party/RPent"]
+	path = third_party/RPent
+	url = https://github.com/RLinf/RPent
+[submodule "third_party/code"]
+	path = third_party/code
+	url = https://github.com/Vision-Language-Steering/code

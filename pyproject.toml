@@ -1,0 +1,31 @@
+[project]
+name = "rec-vis-steering-frozen-vlas"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Arthur Saltel", email = "arthsaltel@gmail.com" }
+]
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "datasets>=5.2.0",
+    "lerobot[dataset,pi]>=0.7.1",
+    "liberopro",
+    "rpent",
+    "torch>=2.15.0",
+]
+
+[project.scripts]
+rec-vis-steering-frozen-vlas = "rec_vis_steering_frozen_vlas:main"
+
+[build-system]
+requires = ["uv_build>=0.12.0,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+
+[tool.uv.sources]
+liberopro = { path = "third_party/LIBERO-PRO", editable = true }
+rpent = { path = "third_party/RPent", editable = true }
+
