@@ -8,7 +8,7 @@ from lerobot.policies.factory import make_pre_post_processors
 from lerobot.policies.pi05 import PI05Policy
 
 # load a policy
-model_id = "lerobot/pi05_libero_finetuned"  # <- swap checkpoint
+model_id =  "lerobot/pi05_libero_finetuned_v044"
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 policy = PI05Policy.from_pretrained(model_id).to(device).eval()

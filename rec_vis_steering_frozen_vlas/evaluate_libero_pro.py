@@ -24,7 +24,7 @@ if __name__ == "__main__":
     from lerobot.policies.factory import make_pre_post_processors
     from lerobot.policies.pi05 import PI05Policy
 
-MODEL_ID = "lerobot/pi05_libero_finetuned"
+MODEL_ID =  "lerobot/pi05_libero_finetuned_v044"
 BASE_SUITES = ("spatial", "object", "goal", "long")
 PERTURBATIONS = ("env",)  # Choose from "object", "swap", "lan", "task", "env".
 EPISODES_PER_TASK = 50
