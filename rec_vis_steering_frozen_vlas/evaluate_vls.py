@@ -17,12 +17,14 @@ VLS = ROOT / "rec_vis_steering_frozen_vlas/vls"
 RUNS = ROOT / ".data/vls_runs"  # git-ignored
 
 # What to run 
-TAG = datetime.now().strftime("%Y%m%d_%H%M")  
-SUITES = ("libero_spatial",)  #  "libero_spatial_lan", "libero_spatial_swap", "libero_10_object"
+TAG = "spatial_swap_1_4_5"  # fixed name: running again resumes (finished runs are skipped)
+# Tasks where pi0.5 alone sometimes succeeds, sometimes fails (from the screening):
+# 1 = next to the ramekin, 4 = in the top drawer of the wooden cabinet, 5 = on the ramekin.
+SUITES = ("libero_spatial_swap",)
 
-TASK_GROUPS = ((0, 1, 2),)
-EPISODES_PER_TASK = 5 # number of trie by task
-MODES = ("A", "B") #A: pi0.5 alone , B: Pi0.5 with VLS
+TASK_GROUPS = ((1, 4, 5),)  # 3 simulators at a time (GPU memory)
+EPISODES_PER_TASK = 50  # same as evaluate_libero_pro.py; the same seeds are used in A and B
+MODES = ("A", "B")  # A: pi0.5 alone, B: pi0.5 with VLS (needs OPENAI_API_KEY)
 
 # Modifications of VLS (Hydra overrides of vls/configs/*.yaml)
 
