@@ -57,6 +57,9 @@ gemini_grounding:
 # Gemini Stage Recognition (for real-time stage + guidance decisions)
 # ============================================================
 gemini:
+  provider: gemini          # "gemini" (GOOGLE_API_KEY) or "openai" (any OpenAI-compatible endpoint, OPENAI_API_KEY)
+  base_url: null            # provider "openai" only
+  max_completion_tokens: 8000  # provider "openai" only (reasoning models think before answering)
   api_key: null             # Set GOOGLE_API_KEY env var
   model: gemini-3-flash-preview  # Fast model for real-time queries
 

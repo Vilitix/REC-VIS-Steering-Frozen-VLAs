@@ -228,11 +228,18 @@ class GeminiStageRecognizer:
                 - stage_template_path: Path to prompt template (optional)
         """
         self.config = config
-        self.api_key = config.get('api_key') or os.environ.get('GOOGLE_API_KEY')
+        # Local change: provider "openai" sends the same query to any OpenAI-compatible endpoint
+        # (e.g. DeepSeek through OpenCode Go) instead of Gemini, whose free tier allows ~20 requests/day.
+        self.provider = config.get('provider', 'gemini')
+        if self.provider == 'openai':
+            self.api_key = config.get('api_key') or os.environ.get('OPENAI_API_KEY')
+            if not self.api_key:
+                raise ValueError("OpenAI-compatible stage recognition needs OPENAI_API_KEY.")
+        else:
+            self.api_key = config.get('api_key') or os.environ.get('GOOGLE_API_KEY')
+            if not self.api_key:
+                raise ValueError("Gemini API key required. Set 'api_key' in config or GOOGLE_API_KEY env var.")
         self.model = config.get('model', 'gemini-2.5-flash')
-        
-        if not self.api_key:
-            raise ValueError("Gemini API key required. Set 'api_key' in config or GOOGLE_API_KEY env var.")
         
         # Load prompt template
         template_path = config.get('stage_template_path')
@@ -248,7 +255,17 @@ class GeminiStageRecognizer:
         logger.info(f"GeminiStageRecognizer initialized with model: {self.model}")
     
     def _setup_client(self):
-        """Setup Google Generative AI client."""
+        """Setup Google Generative AI client (or an OpenAI-compatible one)."""
+        if self.provider == 'openai':
+            import uuid
+            from openai import OpenAI
+            base_url = self.config.get('base_url')
+            headers = {
+                "User-Agent": "recvis-vls/0.1",
+                "x-opencode-session": os.environ.get("VLS_SESSION_ID") or f"recvis-vls-{uuid.uuid4().hex[:12]}",
+            } if base_url else None
+            self.client = OpenAI(api_key=self.api_key, base_url=base_url, default_headers=headers)
+            return
         try:
             import google.generativeai as genai
             genai.configure(api_key=self.api_key)
@@ -258,6 +275,38 @@ class GeminiStageRecognizer:
                 "google-generativeai not installed. Install with:\n"
                 "  pip install google-generativeai"
             )
+
+    @staticmethod
+    def _png_data_url(img: Image.Image) -> str:
+        buffer = io.BytesIO()
+        img.save(buffer, format="PNG")
+        return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("utf-8")
+
+    def _generate_openai(self, prompt: str, init_img, current_img) -> str:
+        """Same content as the Gemini query, through chat.completions, with retries."""
+        import time
+        content = [{"type": "text", "text": prompt}]
+        if init_img is not None:
+            content.append({"type": "text", "text": "**Initial Image (with keypoints):**"})
+            content.append({"type": "image_url", "image_url": {"url": self._png_data_url(init_img)}})
+        content.append({"type": "text", "text": "**Current Image:**"})
+        content.append({"type": "image_url", "image_url": {"url": self._png_data_url(current_img)}})
+        last_error = None
+        for attempt in range(3):
+            try:
+                response = self.client.chat.completions.create(
+                    model=self.model,
+                    messages=[{"role": "user", "content": content}],
+                    max_completion_tokens=self.config.get('max_completion_tokens', 8000),
+                )
+                text = response.choices[0].message.content
+                if text:
+                    return text.strip()
+                last_error = RuntimeError("empty answer")
+            except Exception as e:  # network, rate limit, ...
+                last_error = e
+            time.sleep(2 ** attempt)
+        raise RuntimeError(f"Stage recognition failed after 3 attempts: {last_error}")
     
     def identify_stage_and_guidance(
         self, 
@@ -321,16 +370,19 @@ class GeminiStageRecognizer:
         evidence = ""
         
         try:
-            # Build content list with images
-            content = [prompt]
-            if init_img is not None:
-                content.append("**Initial Image (with keypoints):**")
-                content.append(init_img)
-            content.append("**Current Image:**")
-            content.append(current_img)
-            
-            response = self.client.generate_content(content)
-            output = response.text.strip()
+            if self.provider == 'openai':
+                output = self._generate_openai(prompt, init_img, current_img)
+            else:
+                # Build content list with images
+                content = [prompt]
+                if init_img is not None:
+                    content.append("**Initial Image (with keypoints):**")
+                    content.append(init_img)
+                content.append("**Current Image:**")
+                content.append(current_img)
+                
+                response = self.client.generate_content(content)
+                output = response.text.strip()
             
             # Parse stage number
             import re
@@ -350,10 +402,13 @@ class GeminiStageRecognizer:
             if evidence_match:
                 evidence = evidence_match.group(1).strip()
             
-            logger.info(f"[Gemini] Stage:{stage_num} Guide:{'ON' if need_guidance else 'OFF'} | {evidence[:80]}")
+            logger.info(f"[{self.provider}] Stage:{stage_num} Guide:{'ON' if need_guidance else 'OFF'} | {evidence[:80]}")
             return stage_num, need_guidance
             
         except Exception as e:
+            if self.provider == 'openai':
+                # Local change: do not silently fall back to "stage 1, guidance on"; fail the episode.
+                raise
             logger.error(f"Gemini stage recognition failed: {e}")
             return 1, True
 

@@ -17,14 +17,14 @@ VLS = ROOT / "rec_vis_steering_frozen_vlas/vls"
 RUNS = ROOT / ".data/vls_runs"  # git-ignored
 
 # What to run 
-TAG = "spatial_swap_1_4_5"  # fixed name: running again resumes (finished runs are skipped)
+TAG = "spatial_swap_1_4_5_stage"  # fixed name: running again resumes (finished runs are skipped)
 # Tasks where pi0.5 alone sometimes succeeds, sometimes fails (from the screening):
 # 1 = next to the ramekin, 4 = in the top drawer of the wooden cabinet, 5 = on the ramekin.
 SUITES = ("libero_spatial_swap",)
 
 TASK_GROUPS = ((1, 4, 5),)  # 3 simulators at a time (GPU memory)
 EPISODES_PER_TASK = 50  # same as evaluate_libero_pro.py; the same seeds are used in A and B
-MODES = ("A", "B")  # A: pi0.5 alone, B: pi0.5 with VLS (needs OPENAI_API_KEY)
+MODES = ("B",)  # A: pi0.5 alone, B: pi0.5 with VLS (needs OPENAI_API_KEY)
 
 # Modifications of VLS (Hydra overrides of vls/configs/*.yaml)
 
@@ -33,7 +33,7 @@ STEERING = {
     "main.sample_batch_size": 4,  # particles per action chunk
     "main.guide_scale": 80.0,  # guidance strength
     # The stage recognizer calls Gemini, which is not set up: with false only the stage-1 reward is used.
-    "main.use_vlm_stage_recognition": "false",
+    "main.use_vlm_stage_recognition": "true",
 }
 # The LLM that writes the reward code (any OpenAI-compatible endpoint). Mode B only.
 VLM = {
@@ -41,6 +41,11 @@ VLM = {
     "perception.vlm_agent.model": "deepseek-v4.1-flash",
     # Reasoning models spend tokens thinking before they answer.
     "perception.vlm_agent.max_completion_tokens": 8000,
+    # Stage recognition goes through the same endpoint and model (Gemini's free tier allows ~20 requests/day).
+    "perception.gemini.provider": "openai",
+    "perception.gemini.base_url": "https://opencode.ai/inference/go/openai/v1",
+    "perception.gemini.model": "deepseek-v4.1-flash",
+    "perception.gemini.max_completion_tokens": 8000,
 }
 # ------------------------------------------------------------------------------------------------------
 
