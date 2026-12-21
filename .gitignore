@@ -4,3 +4,10 @@
 /third_party/code/
 
 __pycache__/
+
+# VLS: evaluation outputs and the local environment (the VLS code itself is tracked)
+/.data/vls_runs/
+/rec_vis_steering_frozen_vlas/vls/.venv
+/rec_vis_steering_frozen_vlas/vls/third_party
+/rec_vis_steering_frozen_vlas/vls/.libero_config
+/rec_vis_steering_frozen_vlas/vls/outputs

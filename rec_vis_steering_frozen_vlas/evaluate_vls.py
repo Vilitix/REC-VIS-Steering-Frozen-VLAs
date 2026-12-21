@@ -1,0 +1,126 @@
+"""Evaluate pi0.5 alone and pi0.5 steered by VLS on LIBERO-PRO suites.
+
+VLS runs in its own environment (vls/.venv, it needs a modified lerobot)
+"""
+
+import csv
+import os
+import re
+import subprocess
+import sys
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+VLS = ROOT / "rec_vis_steering_frozen_vlas/vls"
+RUNS = ROOT / ".data/vls_runs"  # git-ignored
+
+# What to run 
+TAG = datetime.now().strftime("%Y%m%d_%H%M")  
+SUITES = ("libero_spatial",)  #  "libero_spatial_lan", "libero_spatial_swap", "libero_10_object"
+
+TASK_GROUPS = ((0, 1, 2),)
+EPISODES_PER_TASK = 5 # number of trie by task
+MODES = ("A", "B") #A: pi0.5 alone , B: Pi0.5 with VLS
+
+# Modifications of VLS (Hydra overrides of vls/configs/*.yaml)
+
+# Applied in mode B only. Change or add any key of the VLS config here.
+STEERING = {
+    "main.sample_batch_size": 4,  # particles per action chunk
+    "main.guide_scale": 80.0,  # guidance strength
+    # The stage recognizer calls Gemini, which is not set up: with false only the stage-1 reward is used.
+    "main.use_vlm_stage_recognition": "false",
+}
+# The LLM that writes the reward code (any OpenAI-compatible endpoint). Mode B only.
+VLM = {
+    "perception.vlm_agent.base_url": "https://opencode.ai/inference/go/openai/v1",
+    "perception.vlm_agent.model": "deepseek-v4.1-flash",
+    # Reasoning models spend tokens thinking before they answer.
+    "perception.vlm_agent.max_completion_tokens": 8000,
+}
+# ------------------------------------------------------------------------------------------------------
+
+
+def hydra_args(suite, tasks, mode, run_dir):
+    args = [
+        "backend=libero",
+        f"backend.libero.suite_name={suite}",
+        f"backend.libero.task_ids_filter=[{','.join(map(str, tasks))}]",
+        f"main.episode_num={len(tasks) * EPISODES_PER_TASK}",
+        f"hydra.run.dir={run_dir}",
+    ]
+    if mode == "A":
+        args.append("main.use_guidance=false")
+    else:
+        args.append("main.use_guidance=true")
+        args += [f"{key}={value}" for key, value in {**STEERING, **VLM}.items()]
+    return args
+
+
+def run_one(suite, tasks, mode, out):
+    run_dir = out / suite / mode / f"tasks_{'-'.join(map(str, tasks))}"
+    if (run_dir / "results.txt").exists():
+        print(f"skip (done): {suite} mode {mode} tasks {tasks}", flush=True)
+        return
+    run_dir.parent.mkdir(parents=True, exist_ok=True)
+    env = {
+        **os.environ,
+        "MUJOCO_GL": "egl",
+        "LIBERO_CONFIG_PATH": str(VLS / ".libero_config"),  # keeps VLS's LIBERO apart from ~/.libero
+        # VLS builds its OpenAI client at start-up even without guidance, so mode A needs a placeholder.
+        "OPENAI_API_KEY": os.environ.get("OPENAI_API_KEY", "sk-unused-in-mode-a"),
+    }
+    command = [str(VLS / ".venv/bin/python"), "main.py", *hydra_args(suite, tasks, mode, run_dir)]
+    log = run_dir.with_name(run_dir.name + ".log")
+    print(f"=== {datetime.now():%H:%M:%S} {suite} | mode {mode} | tasks {list(tasks)} | "
+          f"{len(tasks) * EPISODES_PER_TASK} episodes", flush=True)
+    with log.open("w") as handle:
+        code = subprocess.run(command, cwd=VLS, env=env, stdout=handle, stderr=subprocess.STDOUT).returncode
+    found = re.findall(r"Success count:\s*(\d+)\s*/\s*(\d+)", (run_dir / "results.txt").read_text()) \
+        if (run_dir / "results.txt").exists() else []
+    print(f"    {found[-1][0]}/{found[-1][1]} successes" if found else f"    FAILED (exit {code}), see {log}", flush=True)
+
+
+def summarize(out):
+    totals, detail = defaultdict(lambda: [0, 0]), []
+    for results in sorted(out.glob("*/*/tasks_*/results.txt")):
+        suite, mode, tasks = results.parts[-4], results.parts[-3], results.parts[-2].removeprefix("tasks_")
+        found = re.findall(r"Success count:\s*(\d+)\s*/\s*(\d+)", results.read_text())
+        if not found:
+            continue
+        successes, episodes = map(int, found[-1])  # VLS appends to results.txt: keep the last entry
+        for key in ((suite, mode), ("all", mode)):
+            totals[key][0] += successes
+            totals[key][1] += episodes
+        detail.append((suite, mode, tasks, successes, episodes))
+
+    def cell(suite, mode):
+        successes, episodes = totals.get((suite, mode), (0, 0))
+        return f"{successes}/{episodes} ({100 * successes / episodes:.1f}%)" if episodes else "-"
+
+    suites = sorted({suite for suite, _ in totals if suite != "all"}) + ["all"]
+    table = ["| Suite | pi0.5 alone (A) | pi0.5 + VLS (B) |", "|---|---|---|"]
+    table += [f"| {suite} | {cell(suite, 'A')} | {cell(suite, 'B')} |" for suite in suites]
+    (out / "summary.md").write_text("\n".join(table) + "\n")
+    with (out / "summary.csv").open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["suite", "mode", "tasks", "successes", "episodes"])
+        writer.writerows(detail)
+    print("\n" + "\n".join(table) + f"\n\nWritten: {out / 'summary.md'} and summary.csv")
+
+
+if __name__ == "__main__":
+    if not (VLS / ".venv/bin/python").exists():
+        sys.exit("VLS environment missing: run rec_vis_steering_frozen_vlas/vls/setup_vls.sh first.")
+    if "B" in MODES and not os.environ.get("OPENAI_API_KEY"):
+        sys.exit("Mode B needs OPENAI_API_KEY in the environment (export it in your shell).")
+    out = RUNS / TAG
+    out.mkdir(parents=True, exist_ok=True)
+    print(f"Evaluation '{TAG}' -> {out}", flush=True)
+    for suite in SUITES:
+        for tasks in TASK_GROUPS:
+            for mode in MODES:
+                run_one(suite, tasks, mode, out)
+    summarize(out)
