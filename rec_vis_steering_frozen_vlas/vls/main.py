@@ -463,7 +463,13 @@ class Main:
         episode_num = self.config.get('episode_num', 10)
         
         for episode in range(episode_num):
-            episode_seed = torch.randint(0, 1000, (1,)).item()
+            # Local change: episode k of a task uses seed SEED + k, like evaluate_libero_pro.py (SEED + i).
+            # Upstream VLS drew a random seed. Backends without episodes_per_task keep the random draw.
+            episodes_per_task = getattr(self.adapter, 'episodes_per_task', None)
+            if episodes_per_task:
+                episode_seed = self.cfg.get('seed', 0) + episode % episodes_per_task
+            else:
+                episode_seed = torch.randint(0, 1000, (1,)).item()
             self.policy.reset()
             self.video_recorder.clear()
             episode_dir = os.path.join(base_output_dir, f'episode_{episode+1}')

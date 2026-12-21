@@ -339,7 +339,8 @@ AGENT_POS_HIGH = 1000.0
 ACTION_LOW = -1.0
 ACTION_HIGH = 1.0
 
-SPATIAL_TASK_MAX_STEPS = 280 #280,  # longest training demo has 193 steps
+# Local change: aligned with MAX_STEPS in evaluate_libero_pro.py (spatial 220, object 280, goal 300, long 520).
+SPATIAL_TASK_MAX_STEPS = 220  # upstream VLS: 280
 OBJECT_TASK_MAX_STEPS = 280 #280,  # longest training demo has 254 steps
 GOAL_TASK_MAX_STEPS = 300
 TEN_TASK_MAX_STEPS = 520 #505,  # longest training demo has 505 steps
@@ -427,12 +428,9 @@ class LiberoEnv(gym.Env):
             }
         self.camera_name_mapping = camera_name_mapping
         
-        # libero_10 tasks need more stabilization steps due to more complex scenes
-        if "libero_10" in task_suite_name.lower():
-            self.num_steps_wait = max(num_steps_wait, 20)  # At least 20 steps for libero_10
-            log.info(f"Using {self.num_steps_wait} stabilization steps for libero_10 suite")
-        else:
-            self.num_steps_wait = num_steps_wait
+        # Local change: upstream VLS used at least 20 settling steps for libero_10. evaluate_libero_pro.py
+        # uses SETTLE_STEPS = 10 for every suite, so we do the same (set backend.libero.num_steps_wait to change it).
+        self.num_steps_wait = num_steps_wait
         
         self.episode_index = episode_index
         self.read_language_from_bddl = read_language_from_bddl
@@ -593,10 +591,13 @@ class LiberoEnv(gym.Env):
 
     def reset(self, seed=None, **kwargs):
         super().reset(seed=seed)
+        # Local change: same order as libero_worker.reset() and lerobot's LiberoEnv: seed, reset, THEN
+        # set_init_state. Upstream VLS called set_init_state before reset(), so the reset could overwrite it.
         self._env.seed(seed)
-        if self.init_states and self._init_states is not None:
-            self._env.set_init_state(self._init_states[self._init_state_id])
         raw_obs = self._env.reset()
+        if self.init_states and self._init_states is not None:
+            state = self._init_states[self._init_state_id % len(self._init_states)]
+            raw_obs = self._env.set_init_state(state)
 
         # After reset, objects may be unstable (slightly floating, intersecting, etc.).
         # Step the simulator with a no-op action for a few frames so everything settles.
@@ -1427,8 +1428,8 @@ class LiberoAdapter(BaseEnvAdapter):
         # Convert to CPU / numpy.
         action_numpy: np.ndarray = action.to("cpu").numpy()
 
-        # Convert gripper action to binary (-1 or 1)
-        action[-1] = 1 if action[-1] > 0 else -1
+        # Local change: upstream VLS binarized the gripper command here (action[-1] = +-1). evaluate_libero_pro.py
+        # sends the policy's raw action to the simulator, so we do the same.
 
         current_env = self._env[self.current_task_idx]
         observation, reward, terminated, truncated, info = current_env.step(action_numpy)
@@ -1472,6 +1473,9 @@ class LiberoAdapter(BaseEnvAdapter):
         
         # Get current environment and reset it
         current_env = self._env[self.current_task_idx]
+        # Local change: episode k of a task starts from init state k (as in evaluate_libero_pro.py, where episode
+        # i uses states[i]). Upstream VLS used init state 0 for every episode.
+        current_env._init_state_id = self.current_episode_idx % self.episodes_per_task
         result = current_env.reset(**kwargs)
         
         # Cache robot state from observation
