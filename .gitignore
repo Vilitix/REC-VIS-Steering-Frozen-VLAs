@@ -11,3 +11,5 @@ __pycache__/
 /rec_vis_steering_frozen_vlas/vls/third_party
 /rec_vis_steering_frozen_vlas/vls/.libero_config
 /rec_vis_steering_frozen_vlas/vls/outputs
+.env
+/rec_vis_steering_frozen_vlas/harness_vla/.rpent/

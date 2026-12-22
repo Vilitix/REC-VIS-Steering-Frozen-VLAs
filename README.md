@@ -91,3 +91,7 @@ For the other four perturbations, the evaluator checks selected task files
 and initial states against `rec_vis_steering_frozen_vlas/libero_pro.sha256`.
 It downloads missing files and replaces mismatched copies from the pinned
 Hugging Face revision. Keep custom task edits outside `.data/LIBERO-Pro/`.
+
+## RPent Harness VLA
+
+See the [harness setup and launch commands](rec_vis_steering_frozen_vlas/harness_vla/README.md) for Codex, OpenCode Go, PI05 and the two segmentation options.
