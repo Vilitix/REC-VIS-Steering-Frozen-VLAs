@@ -12,6 +12,7 @@ from rpent.utils.rpc import make_rpc_client, wait_for_ready
 
 from rec_vis_steering_frozen_vlas.harness_vla.rpent_go import MODEL, ROOT, WORK, planner_env
 from rec_vis_steering_frozen_vlas.harness_vla.results import read_result, save_scores
+from rec_vis_steering_frozen_vlas.pi05_settings import RUN_TAG, SETTINGS
 
 # Batch settings. Use a new name for an independent repetition.
 BATCH_NAME = "libero-pro"
@@ -41,6 +42,9 @@ def simulator_service(segmentation, episode, output):
         raise SystemExit("Run bash rec_vis_steering_frozen_vlas/harness_vla/install_rpent.sh first.")
 
     output.mkdir(parents=True)
+    (output / "config.json").write_text(json.dumps({
+        **SETTINGS, "suite": suite, "task": task, "seed": seed, "segmentation": segmentation,
+    }, indent=2) + "\n")
     port = pick_free_port()
     url = f"http://127.0.0.1:{port}"
     service = ProcessDaemon(
@@ -77,7 +81,7 @@ def plan(url, episode, output, smoke=False):
 
 def run(segmentation, smoke=False, local_check=False):
     episode = (SUITE, TASK, SEED)
-    output = WORK / "runs" / segmentation / timestamp()
+    output = WORK / "runs" / segmentation / RUN_TAG / timestamp()
     with simulator_service(segmentation, episode, output) as (rpc, url):
         if smoke or local_check:
             from components.models.sam3.client import Sam3Client
@@ -119,8 +123,8 @@ def schedule():
 
 def batch(segmentation, dry_run=False):
     episodes = schedule()
-    folder = WORK / "batches" / BATCH_NAME / segmentation
-    settings = dict(model=MODEL, steps=MAX_STEPS, turns=MAX_TURNS, segmentation=segmentation,
+    folder = WORK / "batches" / BATCH_NAME / segmentation / RUN_TAG
+    settings = dict(**SETTINGS, model=MODEL, steps=MAX_STEPS, turns=MAX_TURNS, segmentation=segmentation,
                     suites=list(BASE_SUITES), variants=list(PERTURBATIONS), tasks=list(TASKS),
                     episodes_per_task=EPISODES_PER_TASK)
     config = folder / "config.json"

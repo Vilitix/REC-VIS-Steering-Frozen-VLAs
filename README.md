@@ -48,8 +48,8 @@ Run the script directly. Edit the constants in
 
 ```python
 BASE_SUITES = ("spatial", "object", "goal", "long")
-PERTURBATIONS = ("env",)  # or ("object", "swap", "lan", "task", "env")
-EPISODES_PER_TASK = 50  # 1–50
+PERTURBATIONS = ("task", "swap")  # or ("object", "swap", "lan", "task", "env")
+EPISODES_PER_TASK = 10  # 1–50
 NUM_ENVS = 2  # simultaneous simulator processes
 ```
 
@@ -58,12 +58,31 @@ Each selected base suite runs with each selected perturbation. For example,
 `libero_10_swap`. The step limits for spatial, object, goal and long are
 220, 280, 300 and 520 respectively, after ten settling steps.
 
-The default evaluates 2,000 environment episodes. Selecting all five perturbations
+The default evaluates 800 episodes across task and position variations. Selecting all five perturbations
 with 50 episodes per task runs 10,000 episodes. The evaluator reports one
 result per task, a success rate per suite and the overall rate.
 
+Edit `rec_vis_steering_frozen_vlas/pi05_settings.py` to change the shared
+PI05 settings for the standalone evaluator, initialization and RPent.
+
+```python
+REPLAN_STEPS = 10         # Execute 10 of the 50 predicted actions, then observe again
+NUM_INFERENCE_STEPS = 10  # Denoising iterations per prediction
+```
+
+Every launch creates a new folder under
+`.data/evaluation_results/replan-10_denoise-10/<timestamp>/`. The two
+numbers follow the settings and are recorded in `config.json`.
+The evaluator prints the path at startup. After each finished episode, it
+saves the initial-state index, seed, success and action count in `episodes.csv`
+and refreshes `tasks.csv` and `suites.csv`. Rates are fractions of completed
+episodes. Compare `episodes` with `expected_episodes` to identify partial results.
+The folder also contains `config.json` and `evaluation.log` with the evaluator's
+progress, timing and final score. Restarting starts a fresh evaluation and
+preserves the earlier files.
+
 Each simulator runs a separate episode. One shared PI05 model predicts a
-batch of up to 50 actions per active episode. The simulator checks success
+chunk of 50 actions per active episode and executes up to `REPLAN_STEPS`. The simulator checks success
 after every action and renders both cameras for the next prediction only.
 Set `NUM_ENVS = 1` to reduce memory use. Keep the same batch size for paired
 experiments because batching can change the order of sampled policy noise.

@@ -26,7 +26,7 @@ class BatchTest(unittest.TestCase):
             return 0
 
         rpc = Mock()
-        with (TemporaryDirectory() as tmp, redirect_stdout(StringIO()),
+        with (TemporaryDirectory() as tmp, redirect_stdout(StringIO()) as stdout,
               patch.multiple(runner, WORK=Path(tmp), EPISODES_PER_TASK=2,
                              BASE_SUITES=("object",), TASKS=(0,), PERTURBATIONS=("task", "swap")),
               patch.object(runner, "simulator_service", return_value=nullcontext((rpc, "local"))) as service,
@@ -40,7 +40,13 @@ class BatchTest(unittest.TestCase):
             self.assertEqual(service.call_count, 2)
             self.assertEqual(rpc.call.call_count, 5)
             self.assertEqual(calls, runner.schedule()[:2] + runner.schedule()[1:])
-            folder = Path(tmp) / "batches" / runner.BATCH_NAME / "mujoco"
+            folder = Path(tmp) / "batches" / runner.BATCH_NAME / "mujoco" / runner.RUN_TAG
+            config = json.loads((folder / "config.json").read_text())
+            self.assertEqual(config["replan_steps"], runner.SETTINGS["replan_steps"])
+            self.assertEqual(config["num_inference_steps"], runner.SETTINGS["num_inference_steps"])
+            with patch.object(runner, "RUN_TAG", "another-setting"):
+                runner.batch("mujoco", dry_run=True)
+                self.assertIn("4 pending", stdout.getvalue().split("episodes |")[-1])
             with (folder / "episodes.csv").open() as stream:
                 self.assertEqual(len(list(csv.DictReader(stream))), 4)
             with (folder / "summary.csv").open() as stream:

@@ -21,13 +21,15 @@ from robosuite.utils.transform_utils import quat2axisangle
 # Spawned simulator processes do not need the policy or its weights.
 if __name__ == "__main__":
     import torch
+    from rec_vis_steering_frozen_vlas.evaluation_results import EvaluationResults
     from lerobot.policies.factory import make_pre_post_processors
     from rec_vis_steering_frozen_vlas.pi05_checkpoint import load_pi05
+    from rec_vis_steering_frozen_vlas.pi05_settings import RUN_TAG, SETTINGS
 
 MODEL_ID =  "lerobot/pi05_libero_finetuned_v044"
 BASE_SUITES = ("spatial", "object", "goal", "long")
-PERTURBATIONS = ("env",)  # Choose from "object", "swap", "lan", "task", "env".
-EPISODES_PER_TASK = 50
+PERTURBATIONS = ("task","swap",)  # Choose from "object", "swap", "lan", "task", "env".
+EPISODES_PER_TASK = 10
 NUM_ENVS = 2
 MAX_STEPS = {"spatial": 220, "object": 280, "goal": 300, "long": 520}
 SETTLE_STEPS = 10
@@ -94,7 +96,7 @@ def prepare_tasks(suites): # do the downloads if not downloaded
     return tasks
 
 
-def evaluate_task(task, suite, max_steps, workers): # run the eval loop with the parallelisation
+def evaluate_task(task, suite, max_steps, workers, results): # run the eval loop with the parallelisation
     start = perf_counter()
     language = task.read_text().split("(:language", 1)[1].split(")", 1)[0].strip()
     if suite.endswith("_env"):
@@ -113,6 +115,9 @@ def evaluate_task(task, suite, max_steps, workers): # run the eval loop with the
             pool: pool.submit(worker.reset, task, states[i], SEED + i, SETTLE_STEPS)
             for i, pool in enumerate(workers[:EPISODES_PER_TASK - first], first)
         }
+        # Keep each worker's original index when its partner finishes early.
+        indices = {pool: i for i, pool in enumerate(pending, first)}
+        episode_steps = dict.fromkeys(pending, 0)
         active = {}
         for pool, future in pending.items():
             active[pool], render = future.result()
@@ -143,11 +148,17 @@ def evaluate_task(task, suite, max_steps, workers): # run the eval loop with the
             active = {}
             for pool, future in pending.items():
                 obs, count, success, render = future.result()
+                episode_steps[pool] += count
                 steps += count
                 successes += int(success)
                 camera_time += render
                 if obs is not None:
                     active[pool] = obs
+                else:
+                    i = indices[pool]
+                    sim_time += perf_counter() - tick
+                    results.record(suite, task.stem, i, SEED + i, success, episode_steps[pool])
+                    tick = perf_counter()
             sim_time += perf_counter() - tick
 
     elapsed = perf_counter() - start
@@ -179,8 +190,16 @@ if __name__ == "__main__":
     tasks = prepare_tasks(suites)
     torch.manual_seed(SEED)
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    results = EvaluationResults(ROOT / ".data/evaluation_results" / RUN_TAG, {
+        **SETTINGS,
+        "model": MODEL_ID, "device": device, "base_suites": BASE_SUITES,
+        "perturbations": PERTURBATIONS, "episodes_per_task": EPISODES_PER_TASK,
+        "num_envs": NUM_ENVS, "max_steps": suites, "settle_steps": SETTLE_STEPS, "seed": SEED,
+        "tasks": {suite: [task.stem for task in paths] for suite, paths in tasks.items()},
+    })
+    results.report(f"Saving evaluation results to {results.folder}")
     load_start = perf_counter()
-    print(f"Loading {MODEL_ID} on {device} | {len(suites)} suites | {EPISODES_PER_TASK} episodes/task", flush=True)
+    results.report(f"Loading {MODEL_ID} on {device} | {len(suites)} suites | {EPISODES_PER_TASK} episodes/task")
     policy = load_pi05(MODEL_ID, device)
     preprocess, postprocess = make_pre_post_processors(
         policy.config,
@@ -189,7 +208,7 @@ if __name__ == "__main__":
     )
 
     count = min(NUM_ENVS, EPISODES_PER_TASK)
-    print(f"Model + processors loaded in {perf_counter() - load_start:.1f}s | {count} simulators", flush=True)
+    results.report(f"Model + processors loaded in {perf_counter() - load_start:.1f}s | {count} simulators")
     total_successes = total_episodes = 0
     with ExitStack() as stack:
         # Each pool owns one simulator, keeping its physics state across chunks.
@@ -200,19 +219,19 @@ if __name__ == "__main__":
 
         for suite, max_steps in suites.items():
             suite_start = perf_counter()
-            print(f"\n{suite} | {max_steps} steps maximum", flush=True)
+            results.report(f"\n{suite} | {max_steps} steps maximum")
             successes = 0
             for index, task in enumerate(tasks[suite], start=1):
-                score, timing = evaluate_task(task, suite, max_steps, workers)
+                score, timing = evaluate_task(task, suite, max_steps, workers, results)
                 successes += score
-                print(f"  {index:2}/{len(tasks[suite])}  {score}/{EPISODES_PER_TASK}  {timing} | {task.stem}", flush=True)
+                results.report(f"  {index:2}/{len(tasks[suite])}  {score}/{EPISODES_PER_TASK}  {timing} | {task.stem}")
 
             episodes = len(tasks[suite]) * EPISODES_PER_TASK
-            print(f"Suite success: {successes}/{episodes} ({successes / episodes:.1%}) | {perf_counter() - suite_start:.1f}s", flush=True)
+            results.report(f"Suite success: {successes}/{episodes} ({successes / episodes:.1%}) | {perf_counter() - suite_start:.1f}s")
             total_successes += successes
             total_episodes += episodes
 
         for pool in workers:
             pool.submit(worker.close).result()
 
-    print(f"\nSelected suites: {total_successes}/{total_episodes} ({total_successes / total_episodes:.1%}) | {perf_counter() - started:.1f}s total")
+    results.report(f"\nSelected suites: {total_successes}/{total_episodes} ({total_successes / total_episodes:.1%}) | {perf_counter() - started:.1f}s total")

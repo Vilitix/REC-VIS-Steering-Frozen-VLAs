@@ -4,10 +4,16 @@ from lerobot.configs.policies import PreTrainedConfig
 from lerobot.policies.pi05 import PI05Policy
 from safetensors import safe_open
 
+from rec_vis_steering_frozen_vlas.pi05_settings import REPLAN_STEPS, NUM_INFERENCE_STEPS
+
 
 def load_pi05(model_id, device, *, compile_model=None):
     config = PreTrainedConfig.from_pretrained(model_id)
     config.device = str(device)
+    if REPLAN_STEPS > config.chunk_size:
+        raise ValueError(f"REPLAN_STEPS exceeds the checkpoint horizon of {config.chunk_size}")
+    config.n_action_steps = REPLAN_STEPS
+    config.num_inference_steps = NUM_INFERENCE_STEPS
     if compile_model is not None:
         config.compile_model = compile_model
 
