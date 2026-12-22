@@ -5,13 +5,13 @@ from lerobot.datasets.lerobot_dataset import LeRobotDataset
 from lerobot.policies.factory import make_pre_post_processors
 
 # Swap this import per-policy
-from lerobot.policies.pi05 import PI05Policy
+from rec_vis_steering_frozen_vlas.pi05_checkpoint import load_pi05
 
 # load a policy
 model_id =  "lerobot/pi05_libero_finetuned_v044"
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-policy = PI05Policy.from_pretrained(model_id).to(device).eval()
+policy = load_pi05(model_id, device)
 
 preprocess, postprocess = make_pre_post_processors(
     policy.config,

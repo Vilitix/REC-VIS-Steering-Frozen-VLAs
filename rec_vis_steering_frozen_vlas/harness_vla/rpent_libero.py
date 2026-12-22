@@ -77,17 +77,14 @@ class LiberoService(MainThreadServeMixin, BaseEnvFacade):
 
     def load_policy(self):
         from lerobot.policies.factory import make_pre_post_processors
-        from lerobot.policies.pi05 import PI05Config, PI05Policy
+        from rec_vis_steering_frozen_vlas.pi05_checkpoint import load_pi05
 
         if not torch.cuda.is_available():
             raise RuntimeError("Run the RPent harness with CUDA available.")
-        config = PI05Config.from_pretrained(CHECKPOINT)
-        config.compile_model = False
-        config.device = "cuda"
         self._rpc["sam3.segment"] = self.segment
-        self.policy = PI05Policy.from_pretrained(CHECKPOINT, config=config).to("cuda").eval()
+        self.policy = load_pi05(CHECKPOINT, "cuda", compile_model=False)
         self.pre, self.post = make_pre_post_processors(
-            config, CHECKPOINT, preprocessor_overrides={"device_processor": {"device": "cuda"}})
+            self.policy.config, CHECKPOINT, preprocessor_overrides={"device_processor": {"device": "cuda"}})
 
         self.segmenter = self.oracle
         if self.oracle is None:

@@ -22,7 +22,7 @@ from robosuite.utils.transform_utils import quat2axisangle
 if __name__ == "__main__":
     import torch
     from lerobot.policies.factory import make_pre_post_processors
-    from lerobot.policies.pi05 import PI05Policy
+    from rec_vis_steering_frozen_vlas.pi05_checkpoint import load_pi05
 
 MODEL_ID =  "lerobot/pi05_libero_finetuned_v044"
 BASE_SUITES = ("spatial", "object", "goal", "long")
@@ -181,7 +181,7 @@ if __name__ == "__main__":
     device = "cuda" if torch.cuda.is_available() else "cpu"
     load_start = perf_counter()
     print(f"Loading {MODEL_ID} on {device} | {len(suites)} suites | {EPISODES_PER_TASK} episodes/task", flush=True)
-    policy = PI05Policy.from_pretrained(MODEL_ID).to(device).eval()
+    policy = load_pi05(MODEL_ID, device)
     preprocess, postprocess = make_pre_post_processors(
         policy.config,
         MODEL_ID,
