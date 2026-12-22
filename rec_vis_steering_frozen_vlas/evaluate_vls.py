@@ -12,9 +12,13 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
+from evaluation_results import EvaluationResults  # same outputs as evaluate_libero_pro.py
+from pi05_settings import NUM_INFERENCE_STEPS, REPLAN_STEPS, RUN_TAG, SETTINGS
+
 ROOT = Path(__file__).resolve().parents[1]
 VLS = ROOT / "rec_vis_steering_frozen_vlas/vls"
 RUNS = ROOT / ".data/vls_runs"  # git-ignored
+RESULTS = ROOT / ".data/evaluation_results"  # per-episode CSVs, same layout as evaluate_libero_pro.py
 
 # What to run 
 TAG = "spatial_swap_1_4_5_stage"  # fixed name: running again resumes (finished runs are skipped)
@@ -57,6 +61,9 @@ def hydra_args(suite, tasks, mode, run_dir):
         f"backend.libero.task_ids_filter=[{','.join(map(str, tasks))}]",
         f"main.episode_num={len(tasks) * EPISODES_PER_TASK}",
         f"hydra.run.dir={run_dir}",
+        # Same PI05 settings as evaluate_libero_pro.py and the harness (pi05_settings.py).
+        f"policy.pi05.num_inference_steps={NUM_INFERENCE_STEPS}",
+        f"policy.pi05.action_chunk_horizon={REPLAN_STEPS}",
     ]
     if mode == "A":
         args.append("main.use_guidance=false")
@@ -88,6 +95,34 @@ def run_one(suite, tasks, mode, out):
     found = re.findall(r"Success count:\s*(\d+)\s*/\s*(\d+)", (run_dir / "results.txt").read_text()) \
         if (run_dir / "results.txt").exists() else []
     print(f"    {found[-1][0]}/{found[-1][1]} successes" if found else f"    FAILED (exit {code}), see {log}", flush=True)
+    if found:
+        record_episodes(suite, tasks, mode, log)
+
+
+def record_episodes(suite, tasks, mode, log, results_root=RESULTS):
+    """Write per-episode results (episodes.csv, tasks.csv, suites.csv) from the VLS log of one run.
+
+    Episode e (1-based) of the run is task tasks[(e-1) // EPISODES_PER_TASK], initial state and seed (e-1) % EPISODES_PER_TASK.
+    VLS counts a crashed episode as a failure without saying so in results.txt: crashes are reported here.
+    """
+    text = log.read_text(errors="replace")
+    finished = {int(e): (ok == "True", int(n)) for e, ok, n in
+                re.findall(r"Episode (\d+) finished, success: (True|False), steps: (\d+)", text)}
+    crashed = {int(e) for e in re.findall(r"Episode (\d+) (?:execution|preparation) failed", text)}
+    names = [f"task_{task}" for task in tasks]
+    results = EvaluationResults(results_root / f"{RUN_TAG}_vls-{mode}", {
+        **SETTINGS, "model": "lerobot/pi05_libero_finetuned_v044", "mode": mode,
+        "episodes_per_task": EPISODES_PER_TASK, "tasks": {suite: names},
+        "steering": STEERING if mode == "B" else None, "seed": 0, "log": str(log),
+    })
+    for episode in range(1, len(tasks) * EPISODES_PER_TASK + 1):
+        index = episode - 1
+        success, steps = finished.get(episode, (False, 0))
+        results.record(suite, names[index // EPISODES_PER_TASK], index % EPISODES_PER_TASK,
+                       index % EPISODES_PER_TASK, success, steps)
+    if crashed:
+        results.report(f"WARNING: {len(crashed)} episode(s) crashed, counted as failures: {sorted(crashed)}")
+    results.report(f"Saved per-episode results to {results.folder}")
 
 
 def summarize(out):
