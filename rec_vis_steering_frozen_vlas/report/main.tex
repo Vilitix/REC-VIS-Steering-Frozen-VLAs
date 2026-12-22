@@ -71,6 +71,39 @@ $\propto e^{\lambda G_i}$, $G_i$ being the running maximum reward, which needs
 no differentiable reward. Cost grows with $B$, and a wrong reward steers
 confidently to the wrong target.
 
+\section{LIBERO-PRO baseline}
+With 10 denoising steps and replanning every 10 actions,
+frozen $\pi_{0.5}$ succeeded in 182 of 800 episodes
+(Table~\ref{tab:pi05-baseline}).
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llrrr@{}}
+\hline
+Perturbation & Suite & Ours & Paper & $\Delta$ (pp) \\
+\hline
+Task & Spatial & 43.00 & 48.50 & $-5.50$ \\
+     & Object  & 10.00 & 10.50 & $-0.50$ \\
+     & Goal    & 16.00 & 12.00 & $+4.00$ \\
+     & Long    & 21.00 & 21.50 & $-0.50$ \\
+     & Mean    & 22.50 & 23.13 & $-0.63$ \\
+\hline
+Position & Spatial & 44.00 & 41.00 & $+3.00$ \\
+         & Object  & 13.00 & 16.00 & $-3.00$ \\
+         & Goal    & 26.00 & 29.00 & $-3.00$ \\
+         & Long    &  9.00 & 11.00 & $-2.00$ \\
+         & Mean    & 23.00 & 24.25 & $-1.25$ \\
+\hline
+\multicolumn{2}{@{}l}{\textbf{Overall}} & \textbf{22.75} & \textbf{23.69} & $\mathbf{-0.94}$ \\
+\hline
+\end{tabular}
+\caption{Unsteered LeRobot $\pi_{0.5}$ success (\%). We ran 10 episodes
+per task versus 20 in VLS~\cite[Table~I]{liu2026vls}. $\Delta$ is ours
+minus the published rate in percentage points.}
+\label{tab:pi05-baseline}
+\end{table}
 
 {
 \small
