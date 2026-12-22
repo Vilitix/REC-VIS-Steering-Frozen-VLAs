@@ -1,0 +1,81 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+
+\usepackage[pagenumbers]{cvpr} % final format (names visible)
+\input{preamble}
+
+\definecolor{cvprblue}{rgb}{0.21,0.49,0.74}
+\usepackage[pagebackref,breaklinks,colorlinks,allcolors=cvprblue]{hyperref}
+
+\title{Topic H: Can Agents Steer and Correct Frozen VLAs?}
+
+\author{Beille Théo
+\and
+Saltel Arthur
+\and
+\today}
+
+\begin{document}
+\maketitle
+
+\section{Background}
+
+\paragraph{Flow-matching action expert.}
+$\pi_{0.5}$~\cite{black2025pi05} encodes images and instruction with a VLM into
+a prefix, whose attention key/value states are cached. A smaller action expert
+$v_\theta$ attends to this cache and predicts a velocity that transports
+Gaussian noise $x_1$ to an action chunk $x_0$, trained by regressing
+$\varepsilon-a$ on $x_t=t\varepsilon+(1-t)a$. Sampling is $N$ Euler steps
+\begin{equation}
+x_{t+\Delta t}=x_t+\Delta t\,v_\theta(x_t,t,o),\quad \Delta t=-\tfrac1N,
+\label{eq:euler}
+\end{equation}
+where only the expert is re-run, since the prefix cache is reused. This
+iterative, stochastic process allows steering without retraining: the velocity
+can be modified at each step, and several noise samples (particles) can be
+selected.
+
+\paragraph{LIBERO-PRO.}
+LIBERO-PRO~\cite{zhou2025liberopro} perturbs the LIBERO suites (Spatial,
+Object, Goal, Long) to test generalization rather than memorization: object
+attributes (\texttt{object}), initial layout (\texttt{swap}), instruction
+wording (\texttt{lan}), task (\texttt{task}) and environment (\texttt{env}).
+Harness VLA reports that the
+frozen policy falls from 95.3\% to 50.0\%, often by acting on the wrong target,
+from a bad state, or at the wrong stage~\cite{zhang2026harness}.
+
+\paragraph{Harness VLA.}
+An LLM planner calls tools~\cite{zhang2026harness}: analytic primitives
+(non-contact motion, gripper, release) and a VLA primitive wrapping the frozen
+policy for contact-rich phases (e.g.\ \texttt{pi0\_pick}, which stops on
+physical signals such as descent, re-ascent and gripper closure). After each
+call the planner re-grounds the target from RGB-D, checks the physical outcome,
+and retries or re-plans. Task memories store validated, parameterized primitive
+compositions; a global memory stores success patterns and recoveries. Memory is
+built during exploration and read-only at evaluation. It reports 82.4\% on
+LIBERO-PRO with Opus-4.7.
+
+\paragraph{VLS.}
+VLS~\cite{liu2026vls} steers the sampling of Eq.~\eqref{eq:euler}. A VLM
+writes a reward $R(\kappa,\tau)$ over tracked 3D keypoints $\kappa$ and the
+end-effector trajectory $\tau$ decoded from $x_t$, once per stage. For
+$t\le t_s$ the velocity follows the reward gradient (time runs from 1 to 0, so
+subtracting ascends $R$):
+\begin{equation}
+\tilde v_t=v_\theta-s_t\,\tfrac{\nabla_{x_t}R}{\|\nabla_{x_t}R\|},\quad
+s_t=\tfrac{\lambda_g}{1+e^{\,k(\rho-\rho_0)}},
+\end{equation}
+where $\rho$ is the reward progress normalized by its value at the stage start,
+so guidance is released near the goal. For $t>t_s$, a repulsive term spreads
+the $B$ particles. Feynman--Kac resampling then keeps particle $i$ with weight
+$\propto e^{\lambda G_i}$, $G_i$ being the running maximum reward, which needs
+no differentiable reward. Cost grows with $B$, and a wrong reward steers
+confidently to the wrong target.
+
+
+{
+\small
+\bibliographystyle{ieeenat_fullname}
+\bibliography{refs}
+}
+
+\end{document}
