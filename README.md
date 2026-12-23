@@ -171,3 +171,32 @@ failures, still stop the run after three attempts without progress.
 
 Run `bash run_vls_vertex.sh` again to resume. If the remote host lacks Kitty
 terminal support, use `TERM=xterm-256color bash run_vls_vertex.sh`.
+
+#### Separate DINOv3 and 10-particle experiment
+
+The [paper](https://arxiv.org/pdf/2602.03973) describes DINOv2 on page 4.
+The released VLS configuration selects DINOv3 ViT-B/16. Figure 4 reports
+10 particles for the full VLS ablation. The LIBERO table does not specify
+a particle count. This variant changes both factors together.
+
+On a new machine with Hugging Face access to
+`facebook/dinov3-vitb16-pretrain-lvd1689m`, prepare the model once from
+the repository root. The isolated export keeps π0.5's Transformers unchanged.
+
+```bash
+uv pip install --target .data/vls_runs/dinov3-deps --no-deps transformers==4.57.3 tokenizers==0.22.1
+PYTHONPATH="$PWD/.data/vls_runs/dinov3-deps" .venv/bin/python rec_vis_steering_frozen_vlas/export_dinov3.py
+bash run_vls_vertex.sh --dinov3 --check
+```
+
+The exported encoder runs on CPU during scene preparation. It removes the
+CLS token and four register tokens before mapping patches to pixels. The
+offline check verifies feature extraction and the 10-particle configuration.
+After the current GPU job finishes, launch this variant with
+
+```bash
+TERM=xterm-256color bash run_vls_vertex.sh --dinov3
+```
+
+The session is `vls400-v3` and results go to `.data/vls_runs/vertex400-dinov3/`.
+Omit `--dinov3` to resume the original DINOv2 run with four particles.

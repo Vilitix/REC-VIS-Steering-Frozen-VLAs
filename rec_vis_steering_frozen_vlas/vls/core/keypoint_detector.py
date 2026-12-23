@@ -126,6 +126,12 @@ class KeypointDetector:
         self.feature_extractor_type = 'dinov3'
         self.patch_size = 16  # DINOv3 uses patch size 16
 
+        # The PI05 environment pins a Transformers release predating DINOv3.
+        # Run this once per reset on CPU to reserve GPU memory for particles.
+        if self.config.get("export_path"):
+            self.dino_model = torch.jit.load(self.config["export_path"], map_location="cpu").eval()
+            return
+
         try:
             from transformers import AutoImageProcessor, AutoModel
 
@@ -145,9 +151,8 @@ class KeypointDetector:
             )
             raise ImportError(f"Cannot load DINOv3: {e}")
         except Exception as e:
-            logger.warning(f"Failed to load DINOv3 ({e}), falling back to DINOv2")
-            self._load_dinov2('dinov2_vits14')
-    
+            raise RuntimeError(f"Cannot load requested DINOv3 checkpoint {hf_model_name}") from e
+
     def get_keypoints(
         self, 
         rgb: np.ndarray,
@@ -326,8 +331,17 @@ class KeypointDetector:
 
     def _get_features_dinov3(self, transformed_rgb, img_h, img_w):
         """Extract features using DINOv3 (HuggingFace transformers)."""
+        if self.config.get("export_path"):
+            from torchvision.transforms import functional as TF
+            rgb = torch.from_numpy((transformed_rgb * 255).astype(np.uint8)).permute(2, 0, 1)
+            pixels = TF.resize(rgb, [224, 224], antialias=True).float() / 255
+            pixels = TF.normalize(pixels, [0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
+            patches = self.dino_model(pixels.unsqueeze(0)).to(self.device)
+            grid = patches.transpose(1, 2).reshape(1, 768, 14, 14)
+            dense = interpolate(grid, size=(img_h, img_w), mode="bilinear", align_corners=False)
+            return dense[0].permute(1, 2, 0).reshape(-1, 768)
+
         from PIL import Image
-        import math
 
         # Convert to uint8 PIL Image for the processor
         rgb_uint8 = (transformed_rgb * 255).astype(np.uint8)
@@ -340,33 +354,14 @@ class KeypointDetector:
         # Get features
         outputs = self.dino_model(**inputs)
 
-        # DINOv3 returns last_hidden_state with shape [1, num_patches + 1, feature_dim]
-        # The +1 is for the CLS token which we skip
-        features = outputs.last_hidden_state[:, 1:, :]  # Skip CLS token
-
-        num_patches = features.shape[1]
-        feature_dim = features.shape[2]
-
-        # Infer patch grid dimensions from actual number of patches
-        processed_h = inputs['pixel_values'].shape[2]
-        processed_w = inputs['pixel_values'].shape[3]
-
-        # Calculate expected patches based on image size and patch size
-        patch_h = processed_h // self.patch_size
-        patch_w = processed_w // self.patch_size
-
-        # If that doesn't match, try to infer from num_patches (assume square-ish)
-        if patch_h * patch_w != num_patches:
-            # Try to find factors that work
-            patch_h = int(math.sqrt(num_patches))
-            patch_w = num_patches // patch_h
-            if patch_h * patch_w != num_patches:
-                # If still doesn't work, try closest square
-                patch_h = int(math.sqrt(num_patches))
-                patch_w = patch_h
-                # Truncate features if needed
-                num_patches = patch_h * patch_w
-                features = features[:, :num_patches, :]
+        # Exclude CLS and register tokens before assigning patches to pixels.
+        offset = 1 + self.dino_model.config.num_register_tokens
+        features = outputs.last_hidden_state[:, offset:, :]
+        feature_dim = features.shape[-1]
+        height, width = inputs["pixel_values"].shape[-2:]
+        patch_h, patch_w = height // self.patch_size, width // self.patch_size
+        if features.shape[1] != patch_h * patch_w:
+            raise ValueError("DINOv3 patch count does not match the image grid")
 
         # Reshape to spatial grid
         raw_feature_grid = features.reshape(1, patch_h, patch_w, feature_dim)

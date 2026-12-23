@@ -12,7 +12,10 @@ from pathlib import Path
 
 from evaluate_vls import RUNS, VLS
 
-OUT = RUNS / "vertex400"
+DINO3 = __name__ == "__main__" and sys.argv[1:2] == ["--dinov3"]
+if DINO3:
+    sys.argv.pop(1)
+OUT = RUNS / ("vertex400-dinov3" if DINO3 else "vertex400")
 SUITES = [f"libero_{category}_{variation}" for variation in ("task", "swap")
           for category in ("object", "goal")]
 PLAN = [(s, t, i) for s in SUITES for t in range(10) for i in range(10)]
@@ -20,11 +23,11 @@ URL = "https://aiplatform.googleapis.com/v1/projects/zinc-conduit-463111-v3/loca
 MODEL = "deepseek-ai/deepseek-v4.1-flash-maas"
 SETTINGS = {
     "main.use_guidance": True, "main.use_vlm_stage_recognition": True,
-    "main.sample_batch_size": 4, "main.guide_scale": 80.0,
+    "main.sample_batch_size": 10 if DINO3 else 4, "main.guide_scale": 80.0,
     "policy.type": "pi05", "policy.pi05.pretrained_path": "lerobot/pi05_libero_finetuned_v044",
     "policy.pi05.action_chunk_horizon": 10, "policy.pi05.num_inference_steps": 10,
     "backend.libero.auto_apply_perturbations": False,
-    "perception.keypoint_detector.feature_extractor": "dinov2_vits14",
+    "perception.keypoint_detector.feature_extractor": "dinov3_vitb16" if DINO3 else "dinov2_vits14",
     "perception.gemini.provider": "openai",
 }
 for component in ("vlm_agent", "gemini"):
@@ -53,6 +56,9 @@ def config(suite, first, folder):
         cfg = hydra.compose(config_name="config", overrides=["backend=libero"])
     for key, value in SETTINGS.items():
         OmegaConf.update(cfg, key, value)
+    if DINO3:
+        OmegaConf.update(cfg, "perception.keypoint_detector.export_path",
+                         str(RUNS / "dinov3-vitb16.pt"), force_add=True)
     cfg.backend.libero.suite_name = suite
     cfg.backend.libero.task_ids_filter = [first, first + 1]
     cfg.main.episode_num = 20
@@ -117,9 +123,21 @@ def check():
         for i, task in enumerate(bench.tasks):
             assert instruction(suite, task.name) and len(get_task_init_states(bench, i)) >= 10
             if i % 2 == 0:
-                config(suite, i, OUT)
+                cfg = config(suite, i, OUT)
         print(suite, "10 tasks x 10 initial states")
-    print("400 episodes verified. No model or cloud requests.")
+    print("400 episodes verified. No cloud requests.")
+    if DINO3:
+        import numpy as np
+        import torch
+        from omegaconf import OmegaConf
+        from core.keypoint_detector import KeypointDetector
+        assert cfg.main.sample_batch_size == 10
+        params = OmegaConf.to_container(cfg.perception.keypoint_detector, resolve=True)
+        detector = KeypointDetector(dict(params, device="cpu"))
+        with torch.inference_mode():
+            features = detector._get_features_dinov3(np.zeros((224, 224, 3)), 32, 32)
+        assert features.shape == (1024, 768) and torch.isfinite(features).all()
+        print("DINOv3 ViT-B/16 CPU feature extraction passed.")
 
 
 def prepare_guidance(runner, folder, key):
@@ -212,7 +230,7 @@ def run():
                     keys = [k for k in PLAN if k[0] == suite and k[1] in (first, first+1)]
                     failures = 0
                     while pending := [k for k in keys if not checkpoint(k).exists()]:
-                        result = subprocess.run([sys.executable, "-u", __file__, "--worker", suite, str(first)],
+                        result = subprocess.run([sys.executable, "-u", __file__, *(["--dinov3"] if DINO3 else []), "--worker", suite, str(first)],
                                                 pass_fds=(lock.fileno(),))
                         if result.returncode == 0 or all(checkpoint(k).exists() for k in pending):
                             break
