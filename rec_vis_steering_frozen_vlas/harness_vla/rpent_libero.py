@@ -25,6 +25,8 @@ CHECKPOINT = "lerobot/pi05_libero_finetuned_v044"
 
 
 class LiberoService(MainThreadServeMixin, BaseEnvFacade):
+    
+    policy_options = {}  # extra load_pi05 arguments, set by subclasses
     def __init__(self, suite, task, seed, limit, segmentation):
         self.oracle = None
         if segmentation == "mujoco":
@@ -84,7 +86,7 @@ class LiberoService(MainThreadServeMixin, BaseEnvFacade):
         if not torch.cuda.is_available():
             raise RuntimeError("Run the RPent harness with CUDA available.")
         self._rpc["sam3.segment"] = self.segment
-        self.policy = load_pi05(CHECKPOINT, "cuda", compile_model=False, **SETTINGS)
+        self.policy = load_pi05(CHECKPOINT, "cuda", compile_model=False,**self.policy_options, **SETTINGS)
         self.pre, self.post = make_pre_post_processors(
             self.policy.config, CHECKPOINT, preprocessor_overrides={"device_processor": {"device": "cuda"}})
 
@@ -94,20 +96,24 @@ class LiberoService(MainThreadServeMixin, BaseEnvFacade):
             torch.cuda.empty_cache()
             self.segmenter = Int8Sam3(str(Path(__file__).resolve().parent / ".rpent/sam3.pt"))
 
-    @torch.inference_mode()
-    def predict(self, obs, options=None):
+    def prepare(self, obs):
+        """Convert a Harness observation into a PI05 input."""
         def images(key):
             return torch.as_tensor(np.array(obs[key])).permute(0, 3, 1, 2).float() / 255
 
-        batch = self.pre({
+        return self.pre({
             "observation.images.image": images("main_images"),
             "observation.images.image2": images("wrist_images"),
             "observation.state": torch.tensor(obs["states"], dtype=torch.float32),
             "task": obs["task_descriptions"],
         })
+
+    @torch.no_grad()
+    def predict(self, obs, options=None):
+        batch = self.prepare(obs)
         actions = self.policy.predict_action_chunk(batch)[:, :self.policy.config.n_action_steps]
         return self.post(actions).float().cpu().numpy()
-
+    
     def get_env_meta(self):
         return self.meta
 
@@ -171,12 +177,16 @@ class LiberoService(MainThreadServeMixin, BaseEnvFacade):
                     depth_far=sim.model.vis.map.zfar * sim.model.stat.extent)
 
 
-if __name__ == "__main__":
+def main(service_class=LiberoService):
     suite, task, seed, limit, port, segmentation = sys.argv[1:7]
     torch.manual_seed(int(seed))
-    service = LiberoService(suite, int(task), int(seed), int(limit), segmentation)
+    service = service_class(suite, int(task), int(seed), int(limit), segmentation)
     try:
         service.load_policy()
         service.serve(transport="http", host="127.0.0.1", port=int(port), parent_watch=True)
     finally:
         service.env.close()
+
+
+if __name__ == "__main__":
+    main()

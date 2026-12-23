@@ -297,7 +297,7 @@ class PI05PolicySteer(PI05Policy):
             return None
         
         def reward_fn(x0_preds):
-            traj = self._sample_to_trajectory_3d(x0_preds)[:, 1:self._action_chunk_horizon, :3]
+            traj = self._sample_to_trajectory_3d(x0_preds[:, :, :self._original_action_dim])[:, 1:self._action_chunk_horizon, :3]
             rewards = []
             for b in range(traj.shape[0]):
                 try:

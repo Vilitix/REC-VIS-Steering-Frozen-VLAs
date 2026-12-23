@@ -35,7 +35,7 @@ MAX_TURNS = 100
 
 
 @contextmanager
-def simulator_service(segmentation, episode, output):
+def simulator_service(segmentation, episode, output, server="rpent_libero"):
     suite, task, seed = episode
     sam = WORK / "sam3.pt"
     if segmentation == "sam3-int8" and (not sam.is_file() or not (WORK / "sam3-python/sam3").is_dir()):
@@ -49,8 +49,8 @@ def simulator_service(segmentation, episode, output):
     url = f"http://127.0.0.1:{port}"
     service = ProcessDaemon(
         "PI05 + LIBERO-Pro",
-        [sys.executable, "-m", "rec_vis_steering_frozen_vlas.harness_vla.rpent_libero",
-         suite, str(task), str(seed), str(MAX_STEPS), str(port), segmentation, "--parent-watch"],
+        [sys.executable, "-m", f"rec_vis_steering_frozen_vlas.harness_vla.{server}",
+        suite, str(task), str(seed), str(MAX_STEPS), str(port), segmentation, "--parent-watch"],
         env_overrides={"PYTHONPATH": str(WORK / "sam3-python")} if segmentation == "sam3-int8" else {},
         cwd=str(ROOT), log_path=str(output / "libero.log"), prepend_rlinf=False,
     )
