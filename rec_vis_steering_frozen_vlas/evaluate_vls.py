@@ -21,13 +21,13 @@ RUNS = ROOT / ".data/vls_runs"  # git-ignored
 RESULTS = ROOT / ".data/evaluation_results"  # per-episode CSVs, same layout as evaluate_libero_pro.py
 
 # What to run 
-TAG = "spatial_swap_1_4_5_stage"  # fixed name: running again resumes (finished runs are skipped)
+TAG = "spatial_swap_1_timing_B"
 # Tasks where pi0.5 alone sometimes succeeds, sometimes fails (from the screening):
 # 1 = next to the ramekin, 4 = in the top drawer of the wooden cabinet, 5 = on the ramekin.
 SUITES = ("libero_spatial_swap",)
 
-TASK_GROUPS = ((1, 4, 5),)  # 3 simulators at a time (GPU memory)
-EPISODES_PER_TASK = 50  # same as evaluate_libero_pro.py; the same seeds are used in A and B
+TASK_GROUPS = ((1,),)
+EPISODES_PER_TASK = 1
 MODES = ("B",)  # A: pi0.5 alone, B: pi0.5 with VLS (needs OPENAI_API_KEY)
 
 # Modifications of VLS (Hydra overrides of vls/configs/*.yaml)

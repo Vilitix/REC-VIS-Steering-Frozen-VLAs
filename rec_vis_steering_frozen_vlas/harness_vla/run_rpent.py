@@ -12,7 +12,7 @@ from rpent.utils.rpc import make_rpc_client, wait_for_ready
 
 from rec_vis_steering_frozen_vlas.harness_vla.rpent_go import MODEL, ROOT, WORK, planner_env
 from rec_vis_steering_frozen_vlas.harness_vla.results import read_result, save_scores
-from rec_vis_steering_frozen_vlas.pi05_settings import RUN_TAG, SETTINGS
+from rec_vis_steering_frozen_vlas.harness_vla.settings import RUN_TAG, SETTINGS
 
 # Batch settings. Use a new name for an independent repetition.
 BATCH_NAME = "libero-pro"

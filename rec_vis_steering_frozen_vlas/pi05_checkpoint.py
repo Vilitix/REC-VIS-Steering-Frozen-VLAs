@@ -7,13 +7,14 @@ from safetensors import safe_open
 from rec_vis_steering_frozen_vlas.pi05_settings import REPLAN_STEPS, NUM_INFERENCE_STEPS
 
 
-def load_pi05(model_id, device, *, compile_model=None):
+def load_pi05(model_id, device, *, compile_model=None,
+              replan_steps=REPLAN_STEPS, num_inference_steps=NUM_INFERENCE_STEPS):
     config = PreTrainedConfig.from_pretrained(model_id)
     config.device = str(device)
-    if REPLAN_STEPS > config.chunk_size:
+    if replan_steps > config.chunk_size:
         raise ValueError(f"REPLAN_STEPS exceeds the checkpoint horizon of {config.chunk_size}")
-    config.n_action_steps = REPLAN_STEPS
-    config.num_inference_steps = NUM_INFERENCE_STEPS
+    config.n_action_steps = replan_steps
+    config.num_inference_steps = num_inference_steps
     if compile_model is not None:
         config.compile_model = compile_model
 

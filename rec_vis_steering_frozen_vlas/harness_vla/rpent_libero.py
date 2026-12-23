@@ -19,6 +19,8 @@ from rpent.components.env.action_spec import box_action_spec
 from rpent.components.env.facade import BaseEnvFacade
 from rpent.utils.rpc.main_thread_serve import MainThreadServeMixin
 
+from rec_vis_steering_frozen_vlas.harness_vla.settings import SETTINGS
+
 CHECKPOINT = "lerobot/pi05_libero_finetuned_v044"
 
 
@@ -82,7 +84,7 @@ class LiberoService(MainThreadServeMixin, BaseEnvFacade):
         if not torch.cuda.is_available():
             raise RuntimeError("Run the RPent harness with CUDA available.")
         self._rpc["sam3.segment"] = self.segment
-        self.policy = load_pi05(CHECKPOINT, "cuda", compile_model=False)
+        self.policy = load_pi05(CHECKPOINT, "cuda", compile_model=False, **SETTINGS)
         self.pre, self.post = make_pre_post_processors(
             self.policy.config, CHECKPOINT, preprocessor_overrides={"device_processor": {"device": "cuda"}})
 

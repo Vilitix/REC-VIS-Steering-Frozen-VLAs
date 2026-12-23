@@ -1,0 +1,199 @@
+"""Five Harness VLA trials using a loopback Responses to Vertex Chat adapter."""
+import json
+import os
+import secrets
+import sys
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import httpx
+
+from rec_vis_steering_frozen_vlas.harness_vla import run_rpent as run
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rec_vis_steering_frozen_vlas.run_vls_vertex import URL, MODEL, credentials
+
+OUT = run.WORK / "runs" / "vertex-pilot" / run.RUN_TAG
+EPISODES = [("libero_object_swap", 2, 0), ("libero_goal_task", 0, 0),
+            ("libero_object_task", 1, 0), ("libero_goal_swap", 1, 0),
+            ("libero_object_swap", 2, 1)]
+
+
+def blocks(content):
+    if isinstance(content, str):
+        return content
+    result = []
+    for part in content:
+        if part["type"] == "input_image":
+            result.append(dict(type="image_url", image_url=dict(url=part["image_url"])))
+        elif part["type"] in ("text", "input_text", "output_text"):
+            result.append(dict(type="text", text=part["text"]))
+        else:
+            raise ValueError(part["type"])
+    return result
+
+
+def tool_name(item):
+    prefix = item.get("namespace")
+    return f"{prefix}__{item['name']}" if prefix else item["name"]
+
+
+def chat(data):
+    messages = []
+    if data.get("instructions"):
+        messages.append(dict(role="system", content=data["instructions"]))
+    for item in data["input"]:
+        kind = item.get("type", "message")
+        if kind == "message":
+            role = item["role"]
+            messages.append(dict(role="system" if role == "developer" else role,
+                                 content=blocks(item["content"])))
+        elif kind == "function_call":
+            fn = dict(name=tool_name(item), arguments=item["arguments"])
+            call = dict(type="function", id=item["call_id"], function=fn)
+            if messages and messages[-1].get("tool_calls"):
+                messages[-1]["tool_calls"].append(call)
+            else:
+                messages.append(dict(role="assistant", tool_calls=[call], content=None))
+        elif kind == "function_call_output":
+            content = blocks(item["output"])
+            images = []
+            if isinstance(content, list):
+                images = [p for p in content if p["type"] == "image_url"]
+                content = "\n".join(p["text"] for p in content if p["type"] == "text")
+            messages.append(dict(role="tool", tool_call_id=item["call_id"], content=content or "See image"))
+            if images:
+                messages.append(dict(role="user", content=images))
+        elif kind != "reasoning":
+            raise ValueError(kind)
+    # Vertex accepts at most 32 images. Evict old frames in blocks to keep
+    # the prompt prefix stable between evictions, retaining all textual results.
+    images = [part for m in messages if isinstance(m.get("content"), list)
+              for part in m["content"] if part["type"] == "image_url"]
+    if len(images) > 32:
+        count = ((len(images) - 33) // 16 + 1) * 16
+        for part in images[:count]:
+            part.clear()
+            part.update(type="text", text="[older camera frame omitted]")
+    tools, names = [], {}
+    for group in data.get("tools", []):
+        nested = group["type"] == "namespace"
+        for t in (group["tools"] if nested else [group]):
+            if t["type"] != "function":
+                continue
+            identity = dict(name=t["name"])
+            if nested:
+                identity["namespace"] = group["name"]
+            name = tool_name(identity)
+            names[name] = identity
+            fn = {k: t[k] for k in ("description", "parameters") if k in t}
+            tools.append(dict(type="function", function=dict(name=name, **fn)))
+    payload = dict(model=MODEL, messages=messages, max_completion_tokens=8192)
+    if tools:
+        payload["tools"] = tools
+    return payload, names
+
+
+def events(reply, names):
+    uid = uuid.uuid4().hex
+    response = dict(id="resp_" + uid, object="response", status="in_progress", output=[])
+    yield "response.created", dict(response=response)
+    msg = reply["choices"][0]["message"]
+    output = []
+    if msg.get("content"):
+        part = dict(type="output_text", text=msg["content"], annotations=[])
+        output.append(dict(type="message", role="assistant", id="msg_" + uid,
+                           content=[part], status="completed"))
+    for call in msg.get("tool_calls") or []:
+        output.append(dict(type="function_call", id="fc_" + uuid.uuid4().hex,
+                           call_id=call["id"], status="completed", arguments=call["function"]["arguments"], **names[call["function"]["name"]]))
+    if not output:
+        raise ValueError("Empty planner reply")
+    for i, item in enumerate(output):
+        start = dict(item, status="in_progress")
+        if item["type"] == "message":
+            start["content"] = []
+        else:
+            start["arguments"] = ""
+        yield "response.output_item.added", dict(output_index=i, item=start)
+        if item["type"] == "message":
+            yield "response.output_text.delta", dict(output_index=i, item_id=item["id"],
+                                                      content_index=0, delta=msg["content"])
+        yield "response.output_item.done", dict(output_index=i, item=item)
+    u = reply["usage"]
+    usage = dict(input_tokens=u["prompt_tokens"], output_tokens=u["completion_tokens"],
+                 input_tokens_details=dict(cached_tokens=(u.get("prompt_tokens_details") or {}).get("cached_tokens",0)), output_tokens_details=dict(reasoning_tokens=0), total_tokens=u["total_tokens"])
+    yield "response.completed", dict(response=dict(response, status="completed", output=output, usage=usage))
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path != "/v1/responses" or self.headers.get("Authorization") != "Bearer " + self.server.key:
+            return self.send_error(403)
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.headers.get("Content-Encoding") == "zstd":
+            import zstandard
+            raw = zstandard.ZstdDecompressor().decompress(raw, max_output_size=200_000_000)
+        data = json.loads(raw)
+        payload, names = chat(data)
+        if self.server.offline: print([(x["type"],x.get("name")) for x in data.get("tools",[])])
+        print("tools", [t["function"]["name"] for t in payload.get("tools", [])], flush=True)
+        if self.server.offline:
+            reply = dict(choices=[dict(message=dict(content="OK"))],
+                         usage=dict(prompt_tokens=5, completion_tokens=1, total_tokens=6))
+        else:
+            t = time.monotonic()
+            res = httpx.post(URL + "/chat/completions", json=payload, timeout=160,
+                             headers={"Authorization": "Bearer " + self.server.token()})
+            if res.status_code != 200:
+                print("Vertex error", res.status_code, res.text[:250], flush=True)
+                return self.send_error(res.status_code)
+            reply = res.json()
+            with (self.server.folder / "usage.jsonl").open("a") as f:
+                print(json.dumps(dict(seconds=time.monotonic()-t, usage=reply["usage"])), file=f)
+        stream = list(events(reply, names))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for i, (kind, body) in enumerate(stream):
+            event = json.dumps(dict(type=kind, sequence_number=i, **body))
+            self.wfile.write(f"event: {kind}\ndata: {event}\n\n".encode())
+
+
+def main(offline):
+    OUT.mkdir(parents=True, exist_ok=True)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.key = secrets.token_urlsafe(32)
+    server.offline = offline
+    if not offline:
+        server.token = credentials()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    home = OUT / "codex"
+    home.mkdir(exist_ok=True)
+    (home / "config.toml").write_text('[shell_environment_policy]\nexclude = ["*KEY*", "*TOKEN*", "*SECRET*"]\n')
+    env = dict(os.environ, CODEX_API_KEY=server.key, CODEX_HOME=str(home),
+               CODEX_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1", CODEX_MODEL=run.MODEL)
+    run.planner_env = lambda: env
+    if offline:
+        import subprocess
+        return subprocess.call([str(Path(sys.executable).with_name("rpent-check-llm")),
+                                "--planner", "codex", "--model", run.MODEL], env=env, cwd=run.WORK)
+    completed = {}
+    for episode in EPISODES:
+        root = OUT / "_".join(map(str, episode))
+        row = next((r for p in root.glob("*/planner/result.json") if (r := run.read_result(p, episode))), None)
+        if not row:
+            server.folder = root / run.timestamp()
+            with run.simulator_service("sam3-int8", episode, server.folder) as (_, url):
+                run.plan(url, episode, server.folder)
+            row = run.read_result(server.folder / "planner/result.json", episode)
+            if not row:
+                raise RuntimeError(f"Invalid trial {episode}")
+        completed[episode] = row
+        run.save_scores(OUT, completed)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:] == ["--offline"]))

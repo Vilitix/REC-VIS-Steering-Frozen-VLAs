@@ -40,13 +40,13 @@ Each episode starts a fresh planner process with up to 100 turns and 10,000
 simulator steps. These are harness limits. The evaluator uses
 different limits.
 
-Edit [pi05_settings.py](../pi05_settings.py) to change the execution horizon
-and denoising steps. Both default to 10. Changing either selects a separate
+Edit [settings.py](settings.py) to change the execution horizon
+and denoising steps. Both default to 5 for RPent only. Changing either selects a separate
 results folder. Switching back resumes the corresponding batch. A planner
-budget of 16 PI05 chunks allows up to 160 actions with this execution horizon.
+budget of 16 PI05 chunks allows up to 80 actions with this execution horizon.
 
-Batch results are in `.rpent/batches/libero-pro/<backend>/replan-10_denoise-10/`.
-Single runs use `.rpent/runs/<backend>/replan-10_denoise-10/<timestamp>/` inside
+Batch results are in `.rpent/batches/libero-pro/<backend>/replan-5_denoise-5/`.
+Single runs use `.rpent/runs/<backend>/replan-5_denoise-5/<timestamp>/` inside
 this folder.
 
 - `episodes.csv` records native success, stop reason, time and artifact path.

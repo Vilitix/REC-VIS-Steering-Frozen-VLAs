@@ -62,8 +62,9 @@ The default evaluates 800 episodes across task and position variations. Selectin
 with 50 episodes per task runs 10,000 episodes. The evaluator reports one
 result per task, a success rate per suite and the overall rate.
 
-Edit `rec_vis_steering_frozen_vlas/pi05_settings.py` to change the shared
-PI05 settings for the standalone evaluator, initialization and RPent.
+Edit `rec_vis_steering_frozen_vlas/pi05_settings.py` to change the PI05
+settings for the standalone evaluator and initialization. RPent uses its own
+[settings](rec_vis_steering_frozen_vlas/harness_vla/settings.py) (5 actions and 5 denoising steps).
 
 ```python
 REPLAN_STEPS = 10         # Execute 10 of the 50 predicted actions, then observe again
@@ -114,3 +115,59 @@ Hugging Face revision. Keep custom task edits outside `.data/LIBERO-Pro/`.
 ## RPent Harness VLA
 
 See the [harness setup and launch commands](rec_vis_steering_frozen_vlas/harness_vla/README.md) for Codex, OpenCode Go, PI05 and the two segmentation options.
+
+### Overnight π0.5 + VLS on Vertex AI (400 episodes)
+
+From the repository root, with the VLS environment and models already cached, run
+
+```bash
+bash run_vls_vertex.sh
+```
+
+Requires Linux, tmux, a CUDA GPU and Google Cloud CLI on PATH or in
+`.data/google-cloud-sdk`. On first launch, follow the browser link and paste the
+authorization code back into the terminal. Use an account with Vertex AI access
+to `zinc-conduit-463111-v3`. The launcher uses renewable Application Default
+Credentials stored by gcloud outside the repository. It ignores the short-lived
+`GOOGLE_CLOUD_KEY`. Vertex requests incur charges. Use
+`bash run_vls_vertex.sh --check` to validate tasks and configuration offline.
+
+Mode B only. Object and Goal each run the pre-generated task and swap variants
+with task IDs 0–9 and initial states 0–9. Instructions come from the BDDL files.
+The local π0.5 v044 policy replans every 10 actions with 10 denoising steps,
+four samples and guide scale 80. DeepSeek V4.1 Flash on global Vertex AI handles
+both reward generation and stage recognition. The visual encoder is DINOv2 ViT-S/14.
+
+The detached tmux session `vls400` survives closing the terminal. Keep the
+computer awake. Follow progress with `tail -f .data/vls_runs/vertex400/run.log`.
+To stop, run `tmux attach -t vls400` and press Ctrl+C. Repeat the launch command
+to resume. Each finished trial, including a failed manipulation, gets its own
+atomic JSON checkpoint. The runner rebuilds `episodes.csv` and `summary.json`
+from these files. Interrupted trials restart from their initial state.
+Videos and intermediate prompts are temporary. Keep the output directory
+intact for resume or move it aside for a fresh experiment.
+
+
+#### Recovering from invalid VLS guidance
+
+The first overnight run stopped at `libero_object_task`, task 0, seed 5.
+DeepSeek generated a stage 2 reward that returned a Python float. VLS needs a
+PyTorch tensor for trajectory gradients, so validation failed with
+`Function 0 returned <class 'float'>, expected torch.Tensor`. The old runner
+stopped after three failed attempts. The five earlier checkpoints were intact.
+
+The loader now converts a direct numeric constant such as `return 0.0` to a
+tensor on the trajectory device with zero gradient. A computed Python float
+such as `reward.item()` still fails validation because its gradient was lost.
+The Vertex runner sends the validation error back to the model for up to two
+additional generations per pass. These requests can incur additional charges.
+
+After three invalid generations, the runner defers that seed and continues
+with the remaining episodes. It makes one more pass over missing checkpoints
+at the end. Unresolved seeds appear in the final log and remain outside the
+success rate. Check that `overall.completed` in `summary.json` is 400 before
+reporting a full score. Repeated worker crashes, including authentication
+failures, still stop the run after three attempts without progress.
+
+Run `bash run_vls_vertex.sh` again to resume. If the remote host lacks Kitty
+terminal support, use `TERM=xterm-256color bash run_vls_vertex.sh`.

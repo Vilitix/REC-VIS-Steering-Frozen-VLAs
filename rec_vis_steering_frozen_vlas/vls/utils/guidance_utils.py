@@ -1,3 +1,6 @@
+import ast
+import math
+
 import torch
 import numpy as np
 
@@ -45,6 +48,26 @@ def exec_safe(code_str, gvars=None, lvars=None):
     except Exception as e:
         print(f'Error executing code:\n{code_str}')
         raise e
+
+class GuidanceError(ValueError):
+    """Generated code could not be loaded or validated."""
+
+
+def _literal_rewards(source):
+    # A computed float (e.g. .item()) may have lost its trajectory gradient.
+    for node in ast.parse(source).body:
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        body = node.body[1:] if ast.get_docstring(node) is not None else node.body
+        if len(body) != 1 or not isinstance(body[0], ast.Return):
+            continue
+        try:
+            value = ast.literal_eval(body[0].value)
+        except (TypeError, ValueError):
+            continue
+        if type(value) in (float, int) and math.isfinite(value):
+            yield node.name
+
 
 def load_functions_from_txt(txt_path, validate=True):
     """
@@ -101,13 +124,17 @@ def load_functions_from_txt(txt_path, validate=True):
         'torch': torch,
     }  # external library APIs
     lvars_dict = dict()
-    exec_safe(functions_text, gvars=gvars_dict, lvars=lvars_dict)
+    try:
+        constants = set(_literal_rewards(functions_text))
+        exec_safe(functions_text, gvars=gvars_dict, lvars=lvars_dict)
+    except Exception as exc:
+        raise GuidanceError(f"Cannot load generated guidance: {exc}") from exc
     
     # Wrap all callable functions to ensure device consistency
     wrapped_functions = []
     for name, func in lvars_dict.items():
         if callable(func):
-            wrapped_functions.append(wrap_guidance_function_with_device_fix(func))
+            wrapped_functions.append(wrap_guidance_function_with_device_fix(func, literal=name in constants))
     
     # Validate functions with dummy inputs
     if validate and wrapped_functions:
@@ -150,14 +177,14 @@ def _validate_guidance_functions(functions, source_path="unknown"):
                 print(f"Warning: Function {i} from {source_path} returned tensor without grad")
                 
         except Exception as e:
-            raise ValueError(
+            raise GuidanceError(
                 f"Guidance function validation failed for {source_path} (function {i}): {e}\n"
                 f"This may be due to VLM generating incorrect code. "
                 f"Check the guidance function file for errors."
             ) from e
 
 
-def wrap_guidance_function_with_device_fix(func):
+def wrap_guidance_function_with_device_fix(func, *, literal=False):
     """
     Wrap guidance function, automatically fix all device issues created by tensors.
     
@@ -235,6 +262,8 @@ def wrap_guidance_function_with_device_fix(func):
             
             try:
                 result = func(keypoints, trajectory_3d)
+                if literal and type(result) in (float, int):
+                    return trajectory_3d.sum() * 0.0 + result
                 
                 # Ensure result is on correct device
                 if result is not None and hasattr(result, 'device') and result.device != device:

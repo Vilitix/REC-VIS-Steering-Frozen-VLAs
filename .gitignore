@@ -14,3 +14,4 @@ __pycache__/
 /rec_vis_steering_frozen_vlas/vls/outputs
 .env
 /rec_vis_steering_frozen_vlas/harness_vla/.rpent/
+/.data/google-cloud-sdk/
