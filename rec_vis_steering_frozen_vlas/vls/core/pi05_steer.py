@@ -188,7 +188,9 @@ class PI05PolicySteer(PI05Policy):
         )
 
         # Setup guidance
-        start_time = start_ratio if start_ratio is None else 0.8
+        start_time = 0.8 if start_ratio in (None, "None") else float(start_ratio)
+        if not 0 <= start_time <= 1:
+            raise ValueError("start_ratio must be between 0 and 1")
 
         keypoints_tensor = None
         if keypoints is not None:
@@ -197,7 +199,7 @@ class PI05PolicySteer(PI05Policy):
         use_keypoint_guidance = guidance_fn is not None and keypoints_tensor is not None
 
         # Initialize FKD if enabled
-        fkd = self._init_fkd(fkd_config, bsize, num_steps, start_time, 
+        fkd = self._init_fkd(fkd_config, bsize, num_steps,
                              keypoints_tensor, guidance_fn, device) if use_fkd else None
 
         # Flow matching loop with guidance
@@ -274,12 +276,21 @@ class PI05PolicySteer(PI05Policy):
             # Euler step
             x_t = x_t + dt * v_t
 
-            # FKD resampling
-            if fkd is not None and time <= start_time:
-                x_t, _ = fkd.resample(sampling_idx=step_idx, latents=x_t, x0_preds=x_t)
+            # FKD counts completed Euler updates (1..N), not flow time (1..0).
+            # Always reach the terminal check, even for short schedules.
+            completed = step_idx + 1
+            if fkd is not None and (time <= start_time or completed == num_steps):
+                x_t, _ = fkd.resample(sampling_idx=completed, latents=x_t, x0_preds=x_t)
+                if verbose and completed in fkd.resampling_interval:
+                    log.info(f"FKD step={completed}/{num_steps} particles={bsize} "
+                             f"ESS={fkd.last_ess:.2f} resampled={fkd.last_resampled} "
+                             f"terminal={fkd.reached_terminal} best={fkd.population_rs.max().item():.6g}")
 
             time = time + dt
             step_idx += 1
+
+        if fkd is not None and not fkd.reached_terminal:
+            raise RuntimeError("FKD missed terminal particle selection")
 
         # Use the final reward of the first chunk as baseline for normalization
         if reward_history and self._stage_init_reward is None:
@@ -290,35 +301,36 @@ class PI05PolicySteer(PI05Policy):
         # Unpad and return
         return x_t[:, :self._action_chunk_horizon, :self._original_action_dim]
 
-    def _init_fkd(self, fkd_config, bsize, num_steps, start_time, 
+    def _init_fkd(self, fkd_config, bsize, num_steps,
                   keypoints_tensor, guidance_fn, device):
         """Initialize FKD for particle resampling."""
         if fkd_config is None or bsize <= 1 or keypoints_tensor is None:
             return None
         
         def reward_fn(x0_preds):
-            traj = self._sample_to_trajectory_3d(x0_preds[:, :, :self._original_action_dim])[:, 1:self._action_chunk_horizon, :3]
+            # Strip padded policy dimensions before action unnormalization.
+            actions = x0_preds[:, :, :self._original_action_dim]
+            traj = self._sample_to_trajectory_3d(actions)[:, 1:self._action_chunk_horizon + 1, :3]
             rewards = []
             for b in range(traj.shape[0]):
-                try:
-                    if isinstance(guidance_fn, list):
-                        r = sum(fn(keypoints_tensor, traj[b:b+1]) for fn in guidance_fn)
-                    else:
-                        r = guidance_fn(keypoints_tensor, traj[b:b+1])
-                    rewards.append(float(r.item()) if hasattr(r, 'item') else float(r))
-                except Exception:
-                    rewards.append(0.0)
-            return torch.tensor(rewards, device=device, dtype=torch.float32)
-        
+                path = traj[b:b+1]
+                functions = guidance_fn if isinstance(guidance_fn, list) else [guidance_fn]
+                reward = sum(fn(keypoints_tensor, path) for fn in functions)
+                rewards.append(reward.sum())
+            return torch.stack(rewards).float()
+
+        frequency = int(fkd_config.get('resample_frequency', 5))
+        if frequency < 1:
+            raise ValueError("FKD resample_frequency must be positive")
         return FKD(
             potential_type=fkd_config.get('potential_type', 'max'),
             lmbda=fkd_config.get('lmbda', 10.0),
             num_particles=bsize,
             adaptive_resampling=fkd_config.get('adaptive_resampling', True),
-            resample_frequency=fkd_config.get('resample_frequency', 5),
-            resampling_t_start=int(start_time * num_steps),
+            resample_frequency=frequency,
+            resampling_t_start=min(frequency, num_steps),
             resampling_t_end=num_steps,
-            timesteps=torch.linspace(1.0, 0.0, num_steps + 1, device=device),
+            timesteps=list(range(1, num_steps + 1)),
             reward_fn=reward_fn,
             reward_min_value=float('-inf'),
             device=device,

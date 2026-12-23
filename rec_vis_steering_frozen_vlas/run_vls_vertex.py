@@ -12,10 +12,12 @@ from pathlib import Path
 
 from evaluate_vls import RUNS, VLS
 
-DINO3 = __name__ == "__main__" and sys.argv[1:2] == ["--dinov3"]
-if DINO3:
-    sys.argv.pop(1)
-OUT = RUNS / ("vertex400-dinov3" if DINO3 else "vertex400")
+VARIANT = []
+if __name__ == "__main__" and sys.argv[1:2] in (["--dinov3"], ["--fkd"]):
+    VARIANT = [sys.argv.pop(1)]
+DINO3 = bool(VARIANT)
+CORRECTED = VARIANT == ["--fkd"]
+OUT = RUNS / ("vertex400-dinov3-fkd" if CORRECTED else "vertex400-dinov3" if DINO3 else "vertex400")
 SUITES = [f"libero_{category}_{variation}" for variation in ("task", "swap")
           for category in ("object", "goal")]
 PLAN = [(s, t, i) for s in SUITES for t in range(10) for i in range(10)]
@@ -30,6 +32,12 @@ SETTINGS = {
     "perception.keypoint_detector.feature_extractor": "dinov3_vitb16" if DINO3 else "dinov2_vits14",
     "perception.gemini.provider": "openai",
 }
+if CORRECTED:
+    SETTINGS.update({
+        "main.use_fkd": True, "main.start_ratio": 0.8,
+        "main.fkd.resample_frequency": 5, "main.fkd.adaptive_resampling": True,
+        "main.fkd.potential_type": "max", "main.fkd.lmbda": 10.0,
+    })
 for component in ("vlm_agent", "gemini"):
     SETTINGS.update({f"perception.{component}.{key}": val for key, val in
                      dict(base_url=URL, model=MODEL, max_completion_tokens=8000).items()})
@@ -56,6 +64,8 @@ def config(suite, first, folder):
         cfg = hydra.compose(config_name="config", overrides=["backend=libero"])
     for key, value in SETTINGS.items():
         OmegaConf.update(cfg, key, value)
+    # Historical runs never reached FKD scoring. Preserve their behavior on resume.
+    cfg.main.use_fkd = CORRECTED
     if DINO3:
         OmegaConf.update(cfg, "perception.keypoint_detector.export_path",
                          str(RUNS / "dinov3-vitb16.pt"), force_add=True)
@@ -125,6 +135,10 @@ def check():
             if i % 2 == 0:
                 cfg = config(suite, i, OUT)
         print(suite, "10 tasks x 10 initial states")
+    if CORRECTED:
+        assert cfg.main.use_fkd and cfg.main.fkd.resample_frequency == 5
+        assert cfg.policy.pi05.num_inference_steps == 10 and cfg.main.start_ratio == 0.8
+        print(f"FKD checks at updates 5 and 10. Output directory {OUT}")
     print("400 episodes verified. No cloud requests.")
     if DINO3:
         import numpy as np
@@ -230,7 +244,7 @@ def run():
                     keys = [k for k in PLAN if k[0] == suite and k[1] in (first, first+1)]
                     failures = 0
                     while pending := [k for k in keys if not checkpoint(k).exists()]:
-                        result = subprocess.run([sys.executable, "-u", __file__, *(["--dinov3"] if DINO3 else []), "--worker", suite, str(first)],
+                        result = subprocess.run([sys.executable, "-u", __file__, *VARIANT, "--worker", suite, str(first)],
                                                 pass_fds=(lock.fileno(),))
                         if result.returncode == 0 or all(checkpoint(k).exists() for k in pending):
                             break
@@ -257,5 +271,7 @@ if __name__ == "__main__":
         check()
     elif sys.argv[1:2] == ["--worker"]:
         worker(sys.argv[2], int(sys.argv[3]))
-    else:
+    elif len(sys.argv) == 1:
         run()
+    else:
+        sys.exit("Unexpected VLS arguments")

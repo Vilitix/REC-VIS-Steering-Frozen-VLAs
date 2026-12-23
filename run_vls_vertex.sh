@@ -7,7 +7,12 @@ pkg=rec_vis_steering_frozen_vlas
 run=("$pkg/vls/.venv/bin/python" -u "$pkg/run_vls_vertex.py")
 session=vls400
 out=.data/vls_runs/vertex400
-if [[ ${1:-} == --dinov3 ]]; then
+if [[ ${1:-} == --fkd ]]; then
+    shift
+    session=vls400-fkd
+    out=.data/vls_runs/vertex400-dinov3-fkd
+    run+=(--fkd)
+elif [[ ${1:-} == --dinov3 ]]; then
     shift
     session=vls400-v3
     out=.data/vls_runs/vertex400-dinov3

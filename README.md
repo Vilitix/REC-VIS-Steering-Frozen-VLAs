@@ -172,6 +172,38 @@ failures, still stop the run after three attempts without progress.
 Run `bash run_vls_vertex.sh` again to resume. If the remote host lacks Kitty
 terminal support, use `TERM=xterm-256color bash run_vls_vertex.sh`.
 
+#### Corrected FKD run with DINOv3 and 10 particles
+
+After preparing the DINOv3 export below, launch or resume from the repository root.
+
+```bash
+TERM=xterm-256color bash run_vls_vertex.sh --fkd
+```
+
+The session is `vls400-fkd`. Results and checkpoints live in
+`.data/vls_runs/vertex400-dinov3-fkd/`. Follow progress with
+`tail -f .data/vls_runs/vertex400-dinov3-fkd/run.log`. Use
+`bash run_vls_vertex.sh --fkd --check` for offline asset and configuration checks.
+
+The original π0.5 integration converted continuous flow times to integers and
+passed iteration indices to FKD. The indices never matched during guided
+sampling, so FKD skipped both intermediate resampling and final ranking.
+The earlier Vertex commands preserve this behavior by disabling FKD explicitly.
+
+The corrected integration counts completed denoising updates from 1 to 10.
+For each guided chunk it scores all 10 particles after updates 5 and 10.
+At update 5 it resamples only when effective sample size (ESS) falls below
+5. At update 10 it resamples and sorts survivors by their maximum reward
+history before executing particle zero. This schedule implements our selected
+frequency of five. The robot still replans every 10 environment actions.
+Search the log for `FKD step=` to inspect ESS, resampling, and terminal selection.
+
+Run the offline sampler regression tests from the project root with
+
+```bash
+rec_vis_steering_frozen_vlas/vls/.venv/bin/python rec_vis_steering_frozen_vlas/test_vertex_fkd.py
+```
+
 #### Separate DINOv3 and 10-particle experiment
 
 The [paper](https://arxiv.org/pdf/2602.03973) describes DINOv2 on page 4.

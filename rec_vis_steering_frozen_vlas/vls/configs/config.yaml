@@ -37,7 +37,7 @@ main:
   sample_batch_size: 1
   guide_scale: 80.0
   diversity_scale: 20.0
-  start_ratio: None
+  start_ratio: null
   MCMC_steps: 4
 
   sigmoid_k: 25.0

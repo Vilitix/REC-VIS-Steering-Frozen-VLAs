@@ -32,7 +32,7 @@ def _list_tensor_index(x: TensorOrList, indices: torch.Tensor) -> TensorOrList:
 
 
 class PotentialType(Enum):
-    """Different Feynman-Kac potential types。
+    r"""Different Feynman-Kac potential types。
 
     - DIFF: Only use the current reward and the difference between the current reward and the history reward r_t - r_{t-1}
     - MAX: Maintain the history maximum reward max_t r_t
@@ -123,6 +123,8 @@ class FKD:
         # Incremental check
         self._last_idx_sampled = -1
         self._reached_terminal_sample = False
+        self.last_ess = None
+        self.last_resampled = False
 
         # Process discrete time steps of the scheduler (e.g., [999, ..., 0])
         if isinstance(timesteps, torch.Tensor):
@@ -276,13 +278,11 @@ class FKD:
         
 
         # Decide whether to resample based on ESS (if adaptive resampling is enabled)
-        do_resample = True
-        if self.adaptive_resampling or at_terminal_sample:
-            normalized_w = w / w.sum()
-            ess = 1.0 / (normalized_w.pow(2).sum() + 1e-12)
-            if ess >= 0.5 * self.num_particles and not at_terminal_sample:
-                # Effective sample size is sufficient, no forced resampling
-                do_resample = False
+        normalized_w = w / w.sum()
+        self.last_ess = (1.0 / normalized_w.pow(2).sum()).item()
+        do_resample = (at_terminal_sample or not self.adaptive_resampling
+                       or self.last_ess < 0.5 * self.num_particles)
+        self.last_resampled = do_resample
 
         if do_resample:
             indices = torch.multinomial(
