@@ -105,6 +105,81 @@ minus the published rate in percentage points.}
 \label{tab:pi05-baseline}
 \end{table}
 
+\clearpage
+\section{Does Feynman--Kac resampling help?}
+\label{sec:fkd}
+
+We tested whether activating Feynman--Kac resampling (FKD) improves
+VLS on Object and Goal. Each run covered both task and position
+perturbations, with 10 tasks per suite and initial states 0--9 per task.
+We matched all 400 episodes by suite, task and initial state. On this
+subset, unsteered $\pi_{0.5}$ succeeded in 65 episodes (16.25\%).
+Both VLS runs succeeded in 135 (33.75\%), a gain of 17.50 percentage
+points over the matched baseline.
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}llrrrr@{}}
+\hline
+ & & & \multicolumn{2}{c}{Our VLS} & Paper \\
+Perturbation & Suite & $\pi_{0.5}$ & Before & Fixed & VLS \\
+\hline
+Task     & Object & 10 & 43 & 40 & 41.0 \\
+         & Goal   & 16 & 20 & 20 & 33.5 \\
+Position & Object & 13 & 49 & 55 & 45.0 \\
+         & Goal   & 26 & 23 & 20 & 38.0 \\
+\hline
+\multicolumn{2}{@{}l}{\textbf{Mean}} & 16.25 & \textbf{33.75} & \textbf{33.75} & 39.38 \\
+\hline
+\end{tabular}
+\caption{Success rates (\%) on the four matched conditions. Before and
+Fixed refer to the FKD scheduling correction. The last column uses
+20 episodes per task~\cite[Table~I]{liu2026vls}. We recomputed its
+mean over the same four conditions.}
+\label{tab:fkd}
+\end{table}
+
+\paragraph{Why selection was skipped.}
+In the released VLS code we tested (commit \texttt{b6e87ed}),
+the $\pi_{0.5}$ sampler passed continuous flow times
+$1,0.9,\ldots,0$ to a scheduler that cast them to integers.
+Only keys 1 and 0 survived. During guided sampling the caller instead
+passed iteration indices 2 through 9. Every lookup returned the
+particles unchanged, before scoring or checking their weights.
+The final reward sort was also skipped, so the robot executed the
+first particle. Gradient guidance and diversity remained active.
+This diagnosis applies to the released code we tested. We cannot
+verify which revision produced the published results.
+
+\paragraph{Correction.}
+We indexed FKD by completed Euler updates, from 1 to 10. This also
+makes the terminal update reachable. Simply switching to zero-based
+indices would leave the last call at 9 while the scheduler expects 10.
+We removed padding from the action vectors and scored all 10 predicted
+end-effector positions after the initial pose. Both runs used 10
+particles, DINOv3 ViT-B/16, DeepSeek V4.1 Flash and a replanning
+interval of 10 robot actions.
+
+At update 5, the corrected sampler resamples only when the effective
+sample size $1/\sum_i p_i^2$ falls below 5, where $p_i$ are the
+normalized particle weights. At update 10 it always samples with
+replacement using the corrected weights, then ranks the survivors
+by their maximum reward across the two checks. Thus a candidate with
+the best final reward can be discarded before ranking.
+
+\paragraph{Observed effect.}
+Only 9 of 5,349 guided chunks (0.17\%) triggered intermediate
+resampling. All 5,349 reached terminal resampling and ranking.
+Object position improved by 6 points, offset by losses of 3 points
+each on Object task and Goal position (Table~\ref{tab:fkd}).
+Among matched episodes, 40 changed from failure to success and 40
+changed in the opposite direction. Policy sampling and generated
+guidance varied between runs. This comparison therefore measures
+the net difference between runs and cannot isolate the contribution
+of the final sort.
+
 {
 \small
 \bibliographystyle{ieeenat_fullname}
