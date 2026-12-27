@@ -180,6 +180,79 @@ guidance varied between runs. This comparison therefore measures
 the net difference between runs and cannot isolate the contribution
 of the final sort.
 
+\section{Harness VLA on the same frozen policy}
+\label{sec:harness}
+
+We ran the released Harness VLA code~\cite{zhang2026harness} with the same
+LeRobot $\pi_{0.5}$ checkpoint as our baseline and VLS runs. The published
+results use a different, RLinf fine-tuned $\pi_{0.5}$ that already
+reaches 50.0\% on LIBERO-PRO without the harness, so they are not directly
+comparable to ours.
+
+\paragraph{Protocol.}
+We evaluated Object under task and position perturbations, the two
+conditions with the largest gains reported for VLS
+($+30.5$ and $+29.0$ points~\cite[Table~I]{liu2026vls}). This choice favors
+VLS. We used the first 5 of the 10 tasks in each condition and initial
+states 0--9, for 100 episodes. DeepSeek V4.1 Flash plans through the Codex
+agent, SAM3 provides segmentation, and $\pi_{0.5}$ is called only for
+contact phases such as grasping. We used the task memory released by the
+authors. It was built by exploring these same tasks from seed 0,
+so we exclude initial state 0 and report 90 episodes.
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrr@{}}
+\hline
+ & & \multicolumn{2}{c}{Our VLS} & Harness \\
+Object suite & $\pi_{0.5}$ & Before & Fixed & VLA \\
+\hline
+Task     & 10 & 43 & 40 & 48.9 \\
+Position & 13 & 49 & 55 & 48.9 \\
+\hline
+Tasks per condition    & 10 & 10 & 10 & 5 \\
+Episodes per condition & 100 & 100 & 100 & 45 \\
+\hline
+\end{tabular}
+\caption{Success rates (\%) on Object. VLS columns are those of
+Table~\ref{tab:fkd}. Harness VLA covers half of the tasks and excludes
+initial state 0, so its column is not matched to the others.}
+\label{tab:harness}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{@{}lr@{\hskip 14pt}lr@{}}
+\hline
+\multicolumn{2}{@{}l}{Task perturbation} & \multicolumn{2}{l@{}}{Position perturbation} \\
+\hline
+Cream cheese  & 5/9 & Alphabet soup  & 7/9 \\
+Alphabet soup & 7/9 & Cream cheese   & 5/9 \\
+Tomato sauce  & 7/9 & Salad dressing & 3/9 \\
+Ketchup       & 0/9 & BBQ sauce      & 4/9 \\
+Milk          & 3/9 & Ketchup        & 3/9 \\
+\hline
+\textbf{Total} & \textbf{22/45} & \textbf{Total} & \textbf{22/45} \\
+\hline
+\end{tabular}
+\caption{Harness VLA successes per task. Names give the object
+requested by the instruction, to be placed in the basket.}
+\label{tab:harness-tasks}
+\end{table}
+
+\paragraph{Results.}
+Harness VLA succeeded in 44 of 90 episodes. This is well above the
+10--13\% of unsteered $\pi_{0.5}$ and close to our VLS runs
+(Table~\ref{tab:harness}). The task sets differ, so we do not rank the two
+methods. Success varies strongly across objects
+(Table~\ref{tab:harness-tasks}).
+
+
+
+
 {
 \small
 \bibliographystyle{ieeenat_fullname}
