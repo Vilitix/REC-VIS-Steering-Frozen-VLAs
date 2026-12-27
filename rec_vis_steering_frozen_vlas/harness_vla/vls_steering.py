@@ -35,14 +35,15 @@ from utils.guidance_utils import load_functions_from_txt
 
 
 class MiniAdapter:
-    """The only two adapter methods that PI05PolicySteer calls."""
+    """The only two adapter methods that PI05PolicySteer calls 
+    """
 
     def __init__(self, service):
         # Harness server. We keep a link to it, so we always read the current robot state.
         self.service = service
 
     def env_postprocessor(self, transition):
-        # VLS calls this on the actions, but LIBERO needs no change.
+        # VLS calls this on the actions, but LIBERO needs no change
         return transition
 
     def delta_actions_to_ee_trajectory(self, actions):

@@ -21,7 +21,9 @@ OUT = RUNS / ("vertex400-dinov3-fkd" if CORRECTED else "vertex400-dinov3" if DIN
 SUITES = [f"libero_{category}_{variation}" for variation in ("task", "swap")
           for category in ("object", "goal")]
 PLAN = [(s, t, i) for s in SUITES for t in range(10) for i in range(10)]
-URL = "https://aiplatform.googleapis.com/v1/projects/zinc-conduit-463111-v3/locations/global/endpoints/openapi"
+# Set VERTEX_PROJECT to bill another Google Cloud project.
+PROJECT = os.environ.get("VERTEX_PROJECT", "zinc-conduit-463111-v3")
+URL = f"https://aiplatform.googleapis.com/v1/projects/{PROJECT}/locations/global/endpoints/openapi"
 MODEL = "deepseek-ai/deepseek-v4.1-flash-maas"
 SETTINGS = {
     "main.use_guidance": True, "main.use_vlm_stage_recognition": True,

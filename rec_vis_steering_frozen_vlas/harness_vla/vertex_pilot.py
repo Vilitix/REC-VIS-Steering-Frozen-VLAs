@@ -1,4 +1,8 @@
-"""Five Harness VLA trials using a loopback Responses to Vertex Chat adapter."""
+"""Harness VLA on Vertex AI using a loopback Responses to Vertex Chat adapter.
+
+No option runs five pilot trials. --batch runs or resumes 100 episodes,
+--batch --dry-run previews them and --offline checks the adapter.
+"""
 import json
 import os
 import secrets
@@ -19,6 +23,10 @@ OUT = run.WORK / "runs" / "vertex-pilot" / run.RUN_TAG
 EPISODES = [("libero_object_swap", 2, 0), ("libero_goal_task", 0, 0),
             ("libero_object_task", 1, 0), ("libero_goal_swap", 1, 0),
             ("libero_object_swap", 2, 1)]
+# The two conditions where VLS improved most over PI05, 5 tasks x 10 seeds each.
+BATCH = dict(BATCH_NAME="vertex-object100", BASE_SUITES=("object",), PERTURBATIONS=("task", "swap"),
+             TASKS=(0, 1, 2, 3, 4), EPISODES_PER_TASK=10)
+BATCH_SEGMENTATION = "sam3-int8"  # learned masks, no privileged simulator state
 
 
 def blocks(content):
@@ -162,7 +170,35 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(f"event: {kind}\ndata: {event}\n\n".encode())
 
 
-def main(offline):
+def configure_batch():
+    """Apply BATCH and go seed by seed, so a partial run still covers every task equally."""
+    for name, value in BATCH.items():
+        setattr(run, name, value)
+    by_task = run.schedule
+    run.schedule = lambda: sorted(by_task(), key=lambda episode: episode[2])
+    return run.WORK / "batches" / run.BATCH_NAME / BATCH_SEGMENTATION / run.RUN_TAG
+
+
+def run_batch(folder):
+    """Relaunch after a crash. Stop after three attempts without a new result."""
+    def finished():
+        path = folder / "episodes.csv"
+        return len(path.read_text().splitlines()) if path.exists() else 0
+
+    failures = 0
+    while True:
+        before = finished()
+        try:
+            return run.batch(BATCH_SEGMENTATION)
+        except (Exception, SystemExit) as exc:
+            print(f"Batch interrupted: {type(exc).__name__}: {exc}", flush=True)
+            failures = 1 if finished() > before else failures + 1
+            if failures >= 3:
+                raise SystemExit("Stopped after three attempts without progress. Relaunch to resume.")
+            time.sleep(30)
+
+
+def main(offline=False, batch=False):
     OUT.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.key = secrets.token_urlsafe(32)
@@ -180,6 +216,10 @@ def main(offline):
         import subprocess
         return subprocess.call([str(Path(sys.executable).with_name("rpent-check-llm")),
                                 "--planner", "codex", "--model", run.MODEL], env=env, cwd=run.WORK)
+    if batch:
+        server.folder = configure_batch()
+        server.folder.mkdir(parents=True, exist_ok=True)
+        return run_batch(server.folder)
     completed = {}
     for episode in EPISODES:
         root = OUT / "_".join(map(str, episode))
@@ -196,4 +236,11 @@ def main(offline):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:] == ["--offline"]))
+    options = sys.argv[1:]
+    if options == ["--batch", "--dry-run"]:
+        configure_batch()
+        sys.exit(run.batch(BATCH_SEGMENTATION, dry_run=True))
+    if options not in ([], ["--offline"], ["--batch"]):
+        sys.exit(__doc__)
+    sys.exit(main(offline=options == ["--offline"], batch=options == ["--batch"]))
+
