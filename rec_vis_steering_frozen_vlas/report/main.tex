@@ -193,65 +193,78 @@ comparable to ours.
 We evaluated Object under task and position perturbations, the two
 conditions with the largest gains reported for VLS
 ($+30.5$ and $+29.0$ points~\cite[Table~I]{liu2026vls}). This choice favors
-VLS. We used the first 5 of the 10 tasks in each condition and initial
-states 0--9, for 100 episodes. DeepSeek V4.1 Flash plans through the Codex
+VLS. We used the first 5 of the 10 tasks in each condition and 5 initial
+states per task, for 50 episodes per run. DeepSeek V4.1 Flash plans through the Codex
 agent, SAM3 provides segmentation, and $\pi_{0.5}$ is called only for
 contact phases such as grasping. We used the task memory released by the
 authors. It was built by exploring these same tasks from seed 0,
-so we exclude initial state 0 and report 90 episodes.
+so we exclude initial state 0 and use states 1--5. Our two runs covered
+more states (100 and 79 episodes), but we keep the same five for both.
 
 \begin{table}[htbp]
 \centering
 \small
 \setlength{\tabcolsep}{4.5pt}
-\begin{tabular}{@{}lrrrr@{}}
+\begin{tabular}{@{}lrrrrr@{}}
 \hline
- & & \multicolumn{2}{c}{Our VLS} & Harness \\
-Object suite & $\pi_{0.5}$ & Before & Fixed & VLA \\
+ & & \multicolumn{2}{c}{Our VLS} & \multicolumn{2}{c}{Harness VLA} \\
+Object & $\pi_{0.5}$ & Before & Fixed & Before & Fixed \\
 \hline
-Task     & 10 & 43 & 40 & 48.9 \\
-Position & 13 & 49 & 55 & 48.9 \\
+Task     & 10 & 43 & 40 & 48 & 56 \\
+Position & 13 & 49 & 55 & 48 & 60 \\
 \hline
-Tasks per condition    & 10 & 10 & 10 & 5 \\
-Episodes per condition & 100 & 100 & 100 & 45 \\
+Tasks    & 10 & 10 & 10 & 5 & 5 \\
+Seeds    & 10 & 10 & 10 & 5 & 5 \\
+Episodes & 100 & 100 & 100 & 25 & 25 \\
 \hline
 \end{tabular}
 \caption{Success rates (\%) on Object. VLS columns are those of
-Table~\ref{tab:fkd}. Harness VLA covers half of the tasks and excludes
-initial state 0, so its column is not matched to the others.}
+Table~\ref{tab:fkd}. For Harness VLA, Fixed refers to the tool-call
+correction, and both columns use the same 5 tasks and 5 seeds. Tasks and
+episodes are per condition, seeds are per task.}
 \label{tab:harness}
 \end{table}
+
+\paragraph{Results.}
+In the first run, Harness VLA succeeded in 24 of 50 episodes (48\%). This is
+well above the 10--13\% of unsteered $\pi_{0.5}$ and close to our VLS runs
+(Table~\ref{tab:harness}). The task and seed sets differ, so we do not rank
+the two methods. Success varies strongly across objects
+(Table~\ref{tab:harness-fixed}).
+
+\paragraph{Tool-call correction.}
+In the first run, DeepSeek often announced its next action without calling
+the tool, and the agent then closed the episode. We now ask the planner
+again, up to three times, to call a tool or finish. We repeated the
+experiment on the same tasks and seeds with all other settings unchanged.
+
+Success rose from 24 to 29 of 50 episodes, or from 48\% to 58\%
+(Table~\ref{tab:harness-fixed}). Thirteen episodes changed from failure to
+success and eight changed in the opposite direction.
 
 \begin{table}[htbp]
 \centering
 \small
-\begin{tabular}{@{}lr@{\hskip 14pt}lr@{}}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcc@{\hskip 8pt}lcc@{}}
 \hline
-\multicolumn{2}{@{}l}{Task perturbation} & \multicolumn{2}{l@{}}{Position perturbation} \\
+\multicolumn{3}{@{}l}{Task perturbation} & \multicolumn{3}{l@{}}{Position perturbation} \\
+Object & Before & Fixed & Object & Before & Fixed \\
 \hline
-Cream cheese  & 5/9 & Alphabet soup  & 7/9 \\
-Alphabet soup & 7/9 & Cream cheese   & 5/9 \\
-Tomato sauce  & 7/9 & Salad dressing & 3/9 \\
-Ketchup       & 0/9 & BBQ sauce      & 4/9 \\
-Milk          & 3/9 & Ketchup        & 3/9 \\
+Cream cheese  & 2 & 5 & Alphabet soup  & 3 & 4 \\
+Alphabet soup & 4 & 5 & Cream cheese   & 2 & 5 \\
+Tomato sauce  & 4 & 4 & Salad dressing & 2 & 2 \\
+Ketchup       & 0 & 0 & BBQ sauce      & 3 & 4 \\
+Milk          & 2 & 0 & Ketchup        & 2 & 0 \\
 \hline
-\textbf{Total} & \textbf{22/45} & \textbf{Total} & \textbf{22/45} \\
+\textbf{Total /25} & \textbf{12} & \textbf{14} & \textbf{Total /25} & \textbf{12} & \textbf{15} \\
 \hline
 \end{tabular}
-\caption{Harness VLA successes per task. Names give the object
-requested by the instruction, to be placed in the basket.}
-\label{tab:harness-tasks}
+\caption{Harness VLA successes out of 5 seeds per task, before and after
+the tool-call correction. Names give the object requested by the
+instruction, to be placed in the basket.}
+\label{tab:harness-fixed}
 \end{table}
-
-\paragraph{Results.}
-Harness VLA succeeded in 44 of 90 episodes. This is well above the
-10--13\% of unsteered $\pi_{0.5}$ and close to our VLS runs
-(Table~\ref{tab:harness}). The task sets differ, so we do not rank the two
-methods. Success varies strongly across objects
-(Table~\ref{tab:harness-tasks}).
-
-
-
 
 {
 \small
