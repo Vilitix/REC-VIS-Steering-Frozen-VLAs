@@ -24,7 +24,8 @@ EPISODES = [("libero_object_swap", 2, 0), ("libero_goal_task", 0, 0),
             ("libero_object_task", 1, 0), ("libero_goal_swap", 1, 0),
             ("libero_object_swap", 2, 1)]
 # The two conditions where VLS improved most over PI05, 5 tasks x 10 seeds each.
-BATCH = dict(BATCH_NAME="vertex-object100", BASE_SUITES=("object",), PERTURBATIONS=("task", "swap"),
+# "vertex-object100" is the first run, made before the adapter asked for missing tool calls.
+BATCH = dict(BATCH_NAME="vertex-object100-toolcall", BASE_SUITES=("object",), PERTURBATIONS=("task", "swap"),
              TASKS=(0, 1, 2, 3, 4), EPISODES_PER_TASK=10)
 BATCH_SEGMENTATION = "sam3-int8"  # learned masks, no privileged simulator state
 
@@ -136,7 +137,55 @@ def events(reply, names):
     yield "response.completed", dict(response=dict(response, status="completed", output=output, usage=usage))
 
 
+MAX_REMINDERS = 3
+REMINDER = ("You did not call a tool, so nothing was executed. "
+            "Call the tool for your next step now, or call finish if the episode is over.")
+
+
+def require_tool_call(payload, ask, log=lambda entry: None):
+    """Codex ends the episode on a reply without a tool call, even one that only announces
+    the next action. Ask again before passing such a reply on. ask returns None on HTTP errors."""
+    reply = ask(payload)
+    said = []
+    for attempt in range(1, MAX_REMINDERS + 1):
+        if reply is None or not payload.get("tools"):
+            return reply
+        choice = reply["choices"][0]
+        if choice["message"].get("tool_calls"):
+            break
+        text = choice["message"].get("content")
+        log(dict(attempt=attempt, finish_reason=choice.get("finish_reason"), content=text))
+        messages = list(payload["messages"])
+        if text:
+            said.append(text)
+            messages.append(dict(role="assistant", content=text))
+        payload = dict(payload, messages=messages + [dict(role="user", content=REMINDER)])
+        reply = ask(payload)
+    if reply is not None and said:
+        # Keep the announcements in the history that Codex stores.
+        message = reply["choices"][0]["message"]
+        message["content"] = "\n".join(said + [message.get("content") or ""]).strip()
+    return reply
+
+
 class Handler(BaseHTTPRequestHandler):
+    def record(self, name, entry):
+        with (self.server.folder / name).open("a") as f:
+            print(json.dumps(entry), file=f)
+
+    def ask(self, payload):
+        """Call Vertex once. On an HTTP error, forward the status to Codex and return None."""
+        t = time.monotonic()
+        res = httpx.post(URL + "/chat/completions", json=payload, timeout=160,
+                         headers={"Authorization": "Bearer " + self.server.token()})
+        if res.status_code != 200:
+            print("Vertex error", res.status_code, res.text[:250], flush=True)
+            self.send_error(res.status_code)
+            return None
+        reply = res.json()
+        self.record("usage.jsonl", dict(seconds=time.monotonic()-t, usage=reply["usage"]))
+        return reply
+
     def do_POST(self):
         if self.path != "/v1/responses" or self.headers.get("Authorization") != "Bearer " + self.server.key:
             return self.send_error(403)
@@ -152,15 +201,9 @@ class Handler(BaseHTTPRequestHandler):
             reply = dict(choices=[dict(message=dict(content="OK"))],
                          usage=dict(prompt_tokens=5, completion_tokens=1, total_tokens=6))
         else:
-            t = time.monotonic()
-            res = httpx.post(URL + "/chat/completions", json=payload, timeout=160,
-                             headers={"Authorization": "Bearer " + self.server.token()})
-            if res.status_code != 200:
-                print("Vertex error", res.status_code, res.text[:250], flush=True)
-                return self.send_error(res.status_code)
-            reply = res.json()
-            with (self.server.folder / "usage.jsonl").open("a") as f:
-                print(json.dumps(dict(seconds=time.monotonic()-t, usage=reply["usage"])), file=f)
+            reply = require_tool_call(payload, self.ask, lambda entry: self.record("reminders.jsonl", entry))
+            if reply is None:
+                return
         stream = list(events(reply, names))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
