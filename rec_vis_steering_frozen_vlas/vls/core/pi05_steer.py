@@ -89,6 +89,7 @@ class PI05PolicySteer(PI05Policy):
         diversity_scale: float = 1.0,
         MCMC_steps: int = 4,
         verbose: bool = False,
+        best_of_n: bool = False,
         use_fkd: bool = False,
         fkd_config: Optional[dict] = None,
         global_step: int = 0,
@@ -114,6 +115,7 @@ class PI05PolicySteer(PI05Policy):
                     use_diversity=use_diversity,
                     diversity_scale=diversity_scale,
                     verbose=verbose,
+                    best_of_n=best_of_n,
                     use_fkd=use_fkd,
                     fkd_config=fkd_config,
                     global_step=global_step,
@@ -140,6 +142,7 @@ class PI05PolicySteer(PI05Policy):
         use_diversity: bool = True,
         diversity_scale: float = 1.0,
         verbose: bool = False,
+        best_of_n: bool = False,
         use_fkd: bool = False,
         fkd_config: Optional[dict] = None,
         global_step: int = 0,
@@ -197,6 +200,9 @@ class PI05PolicySteer(PI05Policy):
             keypoints_tensor = torch.tensor(keypoints, device=device, dtype=torch.float32)
         
         use_keypoint_guidance = guidance_fn is not None and keypoints_tensor is not None
+
+        if best_of_n and (use_fkd or not use_keypoint_guidance):
+            raise ValueError("Best-of-N requires guidance and disabled FKD")
 
         # Initialize FKD if enabled
         fkd = self._init_fkd(fkd_config, bsize, num_steps,
@@ -298,8 +304,31 @@ class PI05PolicySteer(PI05Policy):
             self._stage_init_reward = final_reward
             log.info(f"[Step {global_step}] Stage {current_stage} init_reward={final_reward:.6f} (from first chunk's final step)")
 
+        if best_of_n:
+            scores = self._score_particles(x_t, keypoints_tensor, guidance_fn)
+            if not torch.isfinite(scores).all():
+                raise ValueError("Non-finite Best-of-N rewards")
+            winner = scores.argmax()
+            if verbose:
+                log.info(f"Best-of-{bsize} step={global_step} winner={winner.item()} "
+                         f"rewards={scores.tolist()}")
+            # The executor consumes particle zero. Keep the original batch shape.
+            x_t = x_t.roll(-winner.item(), dims=0)
+
         # Unpad and return
         return x_t[:, :self._action_chunk_horizon, :self._original_action_dim]
+
+    def _score_particles(self, x0_preds, keypoints_tensor, guidance_fn):
+        # Strip padded policy dimensions before action unnormalization.
+        actions = x0_preds[:, :, :self._original_action_dim]
+        traj = self._sample_to_trajectory_3d(actions)[:, 1:self._action_chunk_horizon + 1, :3]
+        rewards = []
+        for b in range(traj.shape[0]):
+            path = traj[b:b+1]
+            functions = guidance_fn if isinstance(guidance_fn, list) else [guidance_fn]
+            reward = sum(fn(keypoints_tensor, path) for fn in functions)
+            rewards.append(reward.sum())
+        return torch.stack(rewards).float()
 
     def _init_fkd(self, fkd_config, bsize, num_steps,
                   keypoints_tensor, guidance_fn, device):
@@ -308,16 +337,7 @@ class PI05PolicySteer(PI05Policy):
             return None
         
         def reward_fn(x0_preds):
-            # Strip padded policy dimensions before action unnormalization.
-            actions = x0_preds[:, :, :self._original_action_dim]
-            traj = self._sample_to_trajectory_3d(actions)[:, 1:self._action_chunk_horizon + 1, :3]
-            rewards = []
-            for b in range(traj.shape[0]):
-                path = traj[b:b+1]
-                functions = guidance_fn if isinstance(guidance_fn, list) else [guidance_fn]
-                reward = sum(fn(keypoints_tensor, path) for fn in functions)
-                rewards.append(reward.sum())
-            return torch.stack(rewards).float()
+            return self._score_particles(x0_preds, keypoints_tensor, guidance_fn)
 
         frequency = int(fkd_config.get('resample_frequency', 5))
         if frequency < 1:

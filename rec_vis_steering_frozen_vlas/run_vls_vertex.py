@@ -13,11 +13,15 @@ from pathlib import Path
 from evaluate_vls import RUNS, VLS
 
 VARIANT = []
-if __name__ == "__main__" and sys.argv[1:2] in (["--dinov3"], ["--fkd"]):
+if __name__ == "__main__" and sys.argv[1:2] in (["--dinov3"], ["--fkd"], ["--best10"]):
     VARIANT = [sys.argv.pop(1)]
 DINO3 = bool(VARIANT)
 CORRECTED = VARIANT == ["--fkd"]
-OUT = RUNS / ("vertex400-dinov3-fkd" if CORRECTED else "vertex400-dinov3" if DINO3 else "vertex400")
+BEST10 = VARIANT == ["--best10"]
+OUT = RUNS / {
+    "": "vertex400", "--dinov3": "vertex400-dinov3",
+    "--fkd": "vertex400-dinov3-fkd", "--best10": "vertex400-dinov3-best10",
+}[VARIANT[0] if VARIANT else ""]
 SUITES = [f"libero_{category}_{variation}" for variation in ("task", "swap")
           for category in ("object", "goal")]
 PLAN = [(s, t, i) for s in SUITES for t in range(10) for i in range(10)]
@@ -32,6 +36,9 @@ SETTINGS = {
     "perception.keypoint_detector.feature_extractor": "dinov3_vitb16" if DINO3 else "dinov2_vits14",
     "perception.gemini.provider": "openai",
 }
+if BEST10:
+    SETTINGS.update({"main.use_fkd": False, "main.best_of_n": True,
+                     "main.use_diversity": True, "main.start_ratio": 0.8})
 if CORRECTED:
     SETTINGS.update({
         "main.use_fkd": True, "main.start_ratio": 0.8,
@@ -135,6 +142,9 @@ def check():
             if i % 2 == 0:
                 cfg = config(suite, i, OUT)
         print(suite, "10 tasks x 10 initial states")
+    if BEST10:
+        assert cfg.main.best_of_n and not cfg.main.use_fkd and cfg.main.use_diversity
+        print(f"Best-of-10 final reward selection. Output directory {OUT}")
     if CORRECTED:
         assert cfg.main.use_fkd and cfg.main.fkd.resample_frequency == 5
         assert cfg.policy.pi05.num_inference_steps == 10 and cfg.main.start_ratio == 0.8

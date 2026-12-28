@@ -16,6 +16,37 @@ The installer fetches SAM3 and RPent's published GPT-5.5 memory. For a
 MuJoCo-only installation, use `bash rec_vis_steering_frozen_vlas/harness_vla/install_rpent.sh --mujoco-only` to skip
 the SAM3 package and weights.
 
+### Compare Vertex Flash-1017 with the earlier pilot
+
+With Google Application Default Credentials and access to DeepSeek V4.1
+Flash-1017 in the Vertex project configured in `run_vls_vertex.py`, run
+
+```bash
+.venv/bin/python -m rec_vis_steering_frozen_vlas.harness_vla.vertex_pilot --matched
+```
+
+This launches up to three paid trials using local PI05 and SAM3 INT8.
+It repeats object task 1 seed 0, goal swap 1 seed 0 and object swap 2 seed 1
+from the original five trials. The Vertex adapter selects the 1017 model
+and records its actual model ID in `usage.jsonl`. Both runs use GPT-5.5
+memory, default Vertex reasoning, up to 100 tool calls, and at most
+32 images per request. Above 32 images the adapter drops the oldest
+16 at a time and keeps the text.
+
+To separately test early planner exits, substitute `--require-tools` for
+`--matched`. This runs only goal swap 1 seed 0, requesting a tool call on
+each turn. RPent's `finish` tool remains available. Run these pilots
+sequentially so the second one sees the first one's usage.
+
+Results resume under `.rpent/runs/vertex-1017-matched/replan-5_denoise-5/`
+or `.rpent/runs/vertex-1017-required/replan-5_denoise-5/`.
+`episodes.csv` counts valid simulator outcomes. `cost.csv` includes attempts
+with recorded usage even if they failed. The two 1017 pilots stop sending
+new requests once their combined estimated spend reaches $0.45. A final request can
+cross that threshold. Estimates use [Vertex list prices](https://cloud.google.com/model-garden/partner-models/pricing)
+before taxes and credits. The original five-trial mode without `--matched`
+has no spending guard.
+
 ### Run or resume a batch
 
 From the repository root, preview the schedule without starting the GPU

@@ -15,7 +15,7 @@ from core.pi05_steer import PI05PolicySteer, OBS_LANGUAGE_TOKENS, OBS_LANGUAGE_A
 
 
 class SamplingTests(unittest.TestCase):
-    def sample(self, *, steps=10, active=True, ratio=None, gap=0.0, particles=10):
+    def sample(self, *, steps=10, active=True, ratio=None, gap=0.0, particles=10, best=False):
         # Distinguishable latents and zero velocities isolate the sampler from model weights.
         model = MagicMock()
         model.config.chunk_size = 50
@@ -56,18 +56,27 @@ class SamplingTests(unittest.TestCase):
         policy = SimpleNamespace(
             model=model, _inference_steps=steps, _original_action_dim=7, _action_chunk_horizon=10,
             _preprocess_images=lambda batch: (None, None), _sample_to_trajectory_3d=trajectory,
+            _score_particles=lambda *args: PI05PolicySteer._score_particles(policy, *args),
             _init_fkd=init, _compute_diversity_gradient=lambda *a, **k: None,
             _compute_keypoint_gradient=lambda *a, **k: (None, 0))
         with torch.random.fork_rng(devices=[]), patch.object(torch, "multinomial", wraps=torch.multinomial) as draws:
             torch.manual_seed(42)
             result = PI05PolicySteer._sample_actions_guided(
                 policy, batch, keypoints=[[0., 0., 0.]], guidance_fn=[reward],
-                use_fkd=active, start_ratio=ratio, verbose=True,
+                use_fkd=active, best_of_n=best, start_ratio=ratio, verbose=True,
                 fkd_config=dict(resample_frequency=5, adaptive_resampling=True))
             self.assertEqual(draws.call_count, sum(event[1] for event in events))
         self.assertEqual(model.denoise_step.call_count, steps)
-        self.assertEqual(scores, [step for step, _, _ in events for _ in range(particles)])
+        self.assertEqual(scores, [steps] * particles if best else [step for step, _, _ in events for _ in range(particles)])
         return events, result[:, 0, 0]
+
+    def test_best_of_ten(self):
+        for gap, expected in [(1., 9), (-1., 0), (0., 0)]:
+            events, values = self.sample(active=False, best=True, gap=gap)
+            self.assertFalse(events)
+            self.assertEqual(values[0].item(), expected)
+        with self.assertRaises(ValueError):
+            self.sample(active=True, best=True)
 
     def test_uniform_weights(self):
         self.assertEqual(self.sample()[0], [(5, False, False), (10, True, True)])

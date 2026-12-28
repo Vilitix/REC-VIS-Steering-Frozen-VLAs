@@ -1,4 +1,5 @@
-"""Five Harness VLA trials using a loopback Responses to Vertex Chat adapter."""
+"""Harness VLA trials using a loopback Responses to Vertex Chat adapter."""
+import argparse
 import json
 import os
 import secrets
@@ -12,6 +13,7 @@ from pathlib import Path
 import httpx
 
 from rec_vis_steering_frozen_vlas.harness_vla import run_rpent as run
+from rec_vis_steering_frozen_vlas.harness_vla.results import write_csv
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rec_vis_steering_frozen_vlas.run_vls_vertex import URL, MODEL, credentials
 
@@ -19,6 +21,40 @@ OUT = run.WORK / "runs" / "vertex-pilot" / run.RUN_TAG
 EPISODES = [("libero_object_swap", 2, 0), ("libero_goal_task", 0, 0),
             ("libero_object_task", 1, 0), ("libero_goal_swap", 1, 0),
             ("libero_object_swap", 2, 1)]
+FLASH_1017 = "deepseek-ai/deepseek-v4.1-flash-1017-maas"
+MATCHED = [EPISODES[2], EPISODES[3], EPISODES[4]]
+MATCHED_OUT = run.WORK / "runs" / "vertex-1017-matched" / run.RUN_TAG
+TOOLS_OUT = run.WORK / "runs" / "vertex-1017-required" / run.RUN_TAG
+
+
+def usd(usage, model):
+    cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
+    rate = {MODEL: 0.03, FLASH_1017: 0.006}[model]
+    return (0.30 * (usage["prompt_tokens"] - cached) + rate * cached
+            + 1.20 * usage["completion_tokens"]) / 1e6
+
+
+def costs(folder, model):
+    """Include paid attempts even when they did not produce a valid score."""
+    for path in sorted(folder.glob("*/*/usage.jsonl")):
+        result = path.parent / "planner/result.json"
+        trial = json.loads(result.read_text()) if result.exists() else {}
+        calls = [json.loads(line) for line in path.read_text().splitlines()]
+        usage = [call["usage"] for call in calls]
+        yield dict(episode=path.parent.parent.name, valid=trial.get("valid", False),
+                   success=trial.get("environment_success"), elapsed=trial.get("elapsed_s"),
+                   provider=round(sum(call["seconds"] for call in calls), 2), calls=len(calls),
+                   input=sum(u["prompt_tokens"] for u in usage),
+                   cached=sum((u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) for u in usage),
+                   output=sum(u["completion_tokens"] for u in usage),
+                   usd=round(sum(usd(u, model) for u in usage), 9))
+
+
+def save_costs(folder, model):
+    rows = list(costs(folder, model))
+    if rows:
+        write_csv(folder / "cost.csv", list(rows[0]), rows)
+    return sum(row["usd"] for row in rows)
 
 
 def blocks(content):
@@ -139,11 +175,18 @@ class Handler(BaseHTTPRequestHandler):
         data = json.loads(raw)
         payload, names = chat(data)
         if self.server.offline: print([(x["type"],x.get("name")) for x in data.get("tools",[])])
-        print("tools", [t["function"]["name"] for t in payload.get("tools", [])], flush=True)
+        payload["model"] = self.server.model
+        if self.server.require_tools and payload.get("tools"):
+            payload["tool_choice"] = "required"
         if self.server.offline:
             reply = dict(choices=[dict(message=dict(content="OK"))],
                          usage=dict(prompt_tokens=5, completion_tokens=1, total_tokens=6))
         else:
+            with self.server.lock:
+                if self.server.spent >= self.server.stop_at:
+                    return self.send_error(402, "Pilot spending threshold reached")
+                # Keep a conservative reservation if a request fails without usage.
+                self.server.spent += 0.34
             t = time.monotonic()
             res = httpx.post(URL + "/chat/completions", json=payload, timeout=160,
                              headers={"Authorization": "Bearer " + self.server.token()})
@@ -151,8 +194,15 @@ class Handler(BaseHTTPRequestHandler):
                 print("Vertex error", res.status_code, res.text[:250], flush=True)
                 return self.send_error(res.status_code)
             reply = res.json()
-            with (self.server.folder / "usage.jsonl").open("a") as f:
-                print(json.dumps(dict(seconds=time.monotonic()-t, usage=reply["usage"])), file=f)
+            charge = usd(reply["usage"], self.server.model)
+            with self.server.lock:
+                with (self.server.folder / "usage.jsonl").open("a") as f:
+                    print(json.dumps(dict(seconds=time.monotonic()-t, usage=reply["usage"],
+                                          model=self.server.model, usd=charge,
+                                          tool_choice=payload.get("tool_choice", "auto"),
+                                          finish_reason=reply["choices"][0].get("finish_reason"))), file=f)
+                self.server.spent += charge - 0.34
+                print(f"Vertex estimated total ${self.server.spent:.4f}", flush=True)
         stream = list(events(reply, names))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -162,15 +212,28 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(f"event: {kind}\ndata: {event}\n\n".encode())
 
 
-def main(offline):
-    OUT.mkdir(parents=True, exist_ok=True)
+def main(offline, matched=False, require_tools=False):
+    folder, episodes = OUT, EPISODES
+    if matched:
+        folder, episodes = MATCHED_OUT, MATCHED
+    elif require_tools:
+        folder, episodes = TOOLS_OUT, [("libero_goal_swap", 1, 0)]
+    folder.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.model = FLASH_1017 if matched or require_tools else MODEL
+    server.require_tools = require_tools
+    server.lock = threading.Lock()
+    server.stop_at = 0.45 if matched or require_tools else float("inf")
+    server.spent = 0 if offline else save_costs(folder, server.model)
+    if not offline and (matched or require_tools):
+        other = MATCHED_OUT if require_tools else TOOLS_OUT
+        server.spent += sum(row["usd"] for row in costs(other, server.model))
     server.key = secrets.token_urlsafe(32)
     server.offline = offline
     if not offline:
         server.token = credentials()
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    home = OUT / "codex"
+    home = folder / "codex"
     home.mkdir(exist_ok=True)
     (home / "config.toml").write_text('[shell_environment_policy]\nexclude = ["*KEY*", "*TOKEN*", "*SECRET*"]\n')
     env = dict(os.environ, CODEX_API_KEY=server.key, CODEX_HOME=str(home),
@@ -181,19 +244,27 @@ def main(offline):
         return subprocess.call([str(Path(sys.executable).with_name("rpent-check-llm")),
                                 "--planner", "codex", "--model", run.MODEL], env=env, cwd=run.WORK)
     completed = {}
-    for episode in EPISODES:
-        root = OUT / "_".join(map(str, episode))
+    for episode in episodes:
+        root = folder / "_".join(map(str, episode))
         row = next((r for p in root.glob("*/planner/result.json") if (r := run.read_result(p, episode))), None)
         if not row:
+            if server.spent >= server.stop_at:
+                raise SystemExit("Pilot spending threshold reached")
             server.folder = root / run.timestamp()
             with run.simulator_service("sam3-int8", episode, server.folder) as (_, url):
                 run.plan(url, episode, server.folder)
+            save_costs(folder, server.model)
             row = run.read_result(server.folder / "planner/result.json", episode)
             if not row:
                 raise RuntimeError(f"Invalid trial {episode}")
         completed[episode] = row
-        run.save_scores(OUT, completed)
+        run.save_scores(folder, completed)
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:] == ["--offline"]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--offline", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--matched", action="store_true", help="Repeat three prior trials on Flash-1017")
+    mode.add_argument("--require-tools", action="store_true", help="Repeat goal swap 1 seed 0 with required tool calls")
+    sys.exit(main(**vars(parser.parse_args())))
