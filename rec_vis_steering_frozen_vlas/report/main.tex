@@ -286,6 +286,64 @@ instruction, to be placed in the basket.}
 \label{tab:harness-fixed}
 \end{table}
 
+\section{Does Harness VLA with VLS match its baselines?}
+\label{sec:combined}
+
+In the combined setup, the Harness planner attaches a reward to each
+$\pi_{0.5}$ call and VLS steers that call. We checked
+that adding VLS to the harness does not change either method. With
+guidance off it must act like plain $\pi_{0.5}$, and with a fixed reward it
+must act like the original VLS code.
+
+\paragraph{Protocol.}
+We removed the LLM and compared predicted actions in the same simulator,
+with the same seed and checkpoint. We used one task from each of Object
+task, Object position and Goal position, with initial state 1. We set the
+harness to the settings of our $\pi_{0.5}$ and VLS runs: 10 denoising steps,
+10 actions per prediction, 10 particles, a guidance scale of 80 and FKD
+every 5 steps.
+
+For guidance off, we steered once, cleared the reward, then ran the full
+episode. At each step we gave both codes the same images, state and noise.
+For the fixed reward, each code ran on its own for 60 actions. Both
+maximized the negative distance between the end of the predicted trajectory
+and a point 5\,cm above the first task object (horizontal distance only on
+Goal).
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llr@{}}
+\hline
+Combined setup & Reference & Identical \\
+\hline
+Guidance off & $\pi_{0.5}$ & 72/72 \\
+Fixed reward & VLS & 17/18 \\
+\hline
+\end{tabular}
+\caption{Predictions that are bitwise identical in the combined setup and
+its reference, over the three scenes.}
+\label{tab:combined}
+\end{table}
+
+\paragraph{Results.}
+With guidance off, every prediction was identical to $\pi_{0.5}$
+(Table~\ref{tab:combined}). We also ran each code on its own. Both Object
+episodes stayed identical from start to end (48 of 48 predictions), but the
+Goal episodes diverged. There, two runs of $\pi_{0.5}$ also diverged from
+each other, and one failed while the other succeeded. Since identical
+inputs give identical actions, this comes from small differences between
+simulator runs, not from the integration.
+
+With a fixed reward, 17 of 18 predictions were identical to VLS. The last
+one, on Goal, moved the gripper by at most 0.02\,mm. In two further runs of
+each code on this scene, all predictions were identical.
+
+This check covers the steering code only. It does not test the rewards
+written by the planner, the transitions between reward stages or the lift
+reward.
+
 {
 \small
 \bibliographystyle{ieeenat_fullname}
