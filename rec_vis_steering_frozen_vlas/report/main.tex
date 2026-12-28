@@ -106,38 +106,40 @@ minus the published rate in percentage points.}
 \end{table}
 
 \clearpage
-\section{Does Feynman--Kac resampling help?}
+\section{Does particle selection help?}
 \label{sec:fkd}
 
-We tested whether activating Feynman--Kac resampling (FKD) improves
-VLS on Object and Goal. Each run covered both task and position
+We compared three ways to select a trajectory in VLS on Object and Goal,
+including Feynman--Kac resampling (FKD). Each run covered both task and position
 perturbations, with 10 tasks per suite and initial states 0--9 per task.
 We matched all 400 episodes by suite, task and initial state. On this
 subset, unsteered $\pi_{0.5}$ succeeded in 65 episodes (16.25\%).
-Both VLS runs succeeded in 135 (33.75\%), a gain of 17.50 percentage
+The first-particle and corrected FKD runs each achieved 135 successes
+(33.75\%). Best-of-10 achieved 125 (31.25\%), a gain of 15 percentage
 points over the matched baseline.
 
 \begin{table}[htbp]
 \centering
 \small
-\setlength{\tabcolsep}{4.5pt}
-\begin{tabular}{@{}llrrrr@{}}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}llrrrrr@{}}
 \hline
- & & & \multicolumn{2}{c}{Our VLS} & Paper \\
-Perturbation & Suite & $\pi_{0.5}$ & Before & Fixed & VLS \\
+ & & & \multicolumn{3}{c}{Our VLS} & Paper \\
+Shift & Suite & $\pi_{0.5}$ & First & FKD & Best-10 & VLS \\
 \hline
-Task     & Object & 10 & 43 & 40 & 41.0 \\
-         & Goal   & 16 & 20 & 20 & 33.5 \\
-Position & Object & 13 & 49 & 55 & 45.0 \\
-         & Goal   & 26 & 23 & 20 & 38.0 \\
+Task     & Object & 10 & 43 & 40 & 39 & 41.0 \\
+         & Goal   & 16 & 20 & 20 & 16 & 33.5 \\
+Position & Object & 13 & 49 & 55 & 49 & 45.0 \\
+         & Goal   & 26 & 23 & 20 & 21 & 38.0 \\
 \hline
-\multicolumn{2}{@{}l}{\textbf{Mean}} & 16.25 & \textbf{33.75} & \textbf{33.75} & 39.38 \\
+\multicolumn{2}{@{}l}{Mean} & 16.25 & 33.75 & 33.75 & 31.25 & 39.38 \\
 \hline
 \end{tabular}
-\caption{Success rates (\%) on the four matched conditions. Before and
-Fixed refer to the FKD scheduling correction. The last column uses
-20 episodes per task~\cite[Table~I]{liu2026vls}. We recomputed its
-mean over the same four conditions.}
+\caption{Success rates (\%) over 100 episodes per row for each local
+method. First executes particle zero, FKD uses corrected resampling,
+and Best-10 takes the highest final reward. The published VLS results
+use 20 episodes per task~\cite[Table~I]{liu2026vls}. We recomputed
+the published mean over these four conditions.}
 \label{tab:fkd}
 \end{table}
 
@@ -158,7 +160,7 @@ We indexed FKD by completed Euler updates, from 1 to 10. This also
 makes the terminal update reachable. Simply switching to zero-based
 indices would leave the last call at 9 while the scheduler expects 10.
 We removed padding from the action vectors and scored all 10 predicted
-end-effector positions after the initial pose. Both runs used 10
+end-effector positions after the initial pose. All three VLS runs used 10
 particles, DINOv3 ViT-B/16, DeepSeek V4.1 Flash and a replanning
 interval of 10 robot actions.
 
@@ -172,13 +174,31 @@ the best final reward can be discarded before ranking.
 \paragraph{Observed effect.}
 Only 9 of 5,349 guided chunks (0.17\%) triggered intermediate
 resampling. All 5,349 reached terminal resampling and ranking.
-Object position improved by 6 points, offset by losses of 3 points
+Relative to First, FKD gained 6 points on Object position and lost 3 points
 each on Object task and Goal position (Table~\ref{tab:fkd}).
-Among matched episodes, 40 changed from failure to success and 40
-changed in the opposite direction. Policy sampling and generated
-guidance varied between runs. This comparison therefore measures
-the net difference between runs and cannot isolate the contribution
-of the final sort.
+Between First and FKD, 40 episodes changed from failure to success and 40
+changed in the opposite direction.
+\paragraph{Best-of-10.}
+To test direct selection, we kept gradient and diversity guidance and
+disabled resampling. At the end of each guided chunk we evaluated
+the current stage reward on all ten fully denoised trajectories and
+executed the first maximizer. This rule uses only the final reward,
+so a high intermediate score cannot override a poor final trajectory.
+Unguided chunks followed the base policy.
+
+We verified all 5,310 logged selections against the ten recorded
+scores. The selected index differed from zero in 3,654 chunks
+(68.8\%). In 1,237 chunks (23.3\%) all scores were equal, so the
+reward could not distinguish the candidates.
+
+Compared with FKD, Best-of-10 succeeded in 32 episodes where FKD
+failed and failed in 42 where FKD succeeded. The net loss of 10
+successes (2.50 points) includes six on Object position. Maximizing
+the generated reward did not improve aggregate task success in
+this run. The simulator checks physical task completion, whereas
+the reward scores predicted motion. The runs shared initial states,
+but policy noise and generated guidance could vary. A single run
+per method cannot establish that selection caused the difference.
 
 \section{Harness VLA on the same frozen policy}
 \label{sec:harness}
@@ -208,7 +228,7 @@ more states (100 and 79 episodes), but we keep the same five for both.
 \begin{tabular}{@{}lrrrrr@{}}
 \hline
  & & \multicolumn{2}{c}{Our VLS} & \multicolumn{2}{c}{Harness VLA} \\
-Object & $\pi_{0.5}$ & Before & Fixed & Before & Fixed \\
+Object & $\pi_{0.5}$ & First & FKD & Before & Fixed \\
 \hline
 Task     & 10 & 43 & 40 & 48 & 56 \\
 Position & 13 & 49 & 55 & 48 & 60 \\

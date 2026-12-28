@@ -623,6 +623,7 @@ class Main:
                 diversity_scale=self.config.get("diversity_scale", 10.0),
                 MCMC_steps=self.config.get("MCMC_steps", 4),
                 verbose=True,
+                best_of_n=self.config.get("best_of_n", False),
                 use_fkd=self.config.get("use_fkd", False),
                 fkd_config=OmegaConf.to_container(self.config.get("fkd", {}), resolve=True) if self.config.get("fkd") else None,
                 global_step=global_steps,

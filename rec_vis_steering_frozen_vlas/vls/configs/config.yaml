@@ -44,6 +44,7 @@ main:
   sigmoid_x0: 0.75
   
   # FKD (Feynman-Kac Diffusion)
+  best_of_n: false
   use_fkd: true
   fkd:
     potential_type: max
