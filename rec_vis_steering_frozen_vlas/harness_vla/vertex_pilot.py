@@ -169,7 +169,9 @@ def events(reply, names):
         yield "response.output_item.done", dict(output_index=i, item=item)
     u = reply["usage"]
     usage = dict(input_tokens=u["prompt_tokens"], output_tokens=u["completion_tokens"],
-                 input_tokens_details=dict(cached_tokens=(u.get("prompt_tokens_details") or {}).get("cached_tokens",0)), output_tokens_details=dict(reasoning_tokens=0), total_tokens=u["total_tokens"])
+                 input_tokens_details=dict(cached_tokens=(u.get("prompt_tokens_details") or {}).get("cached_tokens",0)),
+                 output_tokens_details=dict(reasoning_tokens=(u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0),
+                 total_tokens=u["total_tokens"])
     yield "response.completed", dict(response=dict(response, status="completed", output=output, usage=usage))
 
 
@@ -246,15 +248,38 @@ class Handler(BaseHTTPRequestHandler):
         payload, names = chat(data)
         if self.server.offline: print([(x["type"],x.get("name")) for x in data.get("tools",[])])
         payload["model"] = self.server.model
+        # The batch opts in explicitly. Historical pilots use the provider default.
+        if effort := getattr(self.server, "reasoning_effort", None):
+            payload["reasoning_effort"] = effort
         if self.server.require_tools and payload.get("tools"):
             payload["tool_choice"] = "required"
         if self.server.offline:
             reply = dict(choices=[dict(message=dict(content="OK"))],
                          usage=dict(prompt_tokens=5, completion_tokens=1, total_tokens=6))
         else:
-            reply = require_tool_call(payload, self.ask, lambda entry: self.record("reminders.jsonl", entry))
-            if reply is None:
-                return
+            with self.server.lock:
+                if self.server.spent >= self.server.stop_at:
+                    return self.send_error(402, "Pilot spending threshold reached")
+                # Keep a conservative reservation if a request fails without usage.
+                self.server.spent += 0.34
+            t = time.monotonic()
+            res = httpx.post(URL + "/chat/completions", json=payload, timeout=160,
+                             headers={"Authorization": "Bearer " + self.server.token()})
+            if res.status_code != 200:
+                print("Vertex error", res.status_code, res.text[:250], flush=True)
+                return self.send_error(res.status_code)
+            reply = res.json()
+            charge = usd(reply["usage"], self.server.model)
+            with self.server.lock:
+                with (self.server.folder / "usage.jsonl").open("a") as f:
+                    print(json.dumps(dict(seconds=time.monotonic()-t, usage=reply["usage"],
+                                          model=self.server.model, usd=charge,
+                                          reasoning_effort=effort,
+                                          reasoning_observed=bool(reply["choices"][0]["message"].get("reasoning_content")),
+                                          tool_choice=payload.get("tool_choice", "auto"),
+                                          finish_reason=reply["choices"][0].get("finish_reason"))), file=f)
+                self.server.spent += charge - 0.34
+                print(f"Vertex estimated total ${self.server.spent:.4f}", flush=True)
         stream = list(events(reply, names))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")

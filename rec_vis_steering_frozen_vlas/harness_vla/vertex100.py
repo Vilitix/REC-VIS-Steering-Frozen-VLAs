@@ -19,6 +19,9 @@ from rec_vis_steering_frozen_vlas.harness_vla import subtask_vls, vertex_pilot a
 from rec_vis_steering_frozen_vlas.harness_vla.results import write_csv
 
 MODEL = "deepseek-ai/deepseek-v4.1-flash-maas"
+MEMORY_VERSION = "GPT_5.5_xhigh"
+MEMORY_REPO = "RLinf/RPent-memory@da70381c8b105a191d353acf9f5fcb095f89b5c8"
+REASONING_EFFORT = "xhigh"
 MODULE = "rec_vis_steering_frozen_vlas.harness_vla.vertex100"
 SEGMENTATION = "sam3-int8"
 # 25 episodes per suite. Match seeds across perturbations, avoid exploration seed 0.
@@ -46,7 +49,8 @@ def atomic_json(path, data):
 def manifest(root, plain):
     path = root / "config.json"
     settings = dict(version=1, model=MODEL, plain=plain, segmentation=SEGMENTATION,
-                    turns=run.MAX_TURNS, steps=run.MAX_STEPS, memory="GPT_5.5_xhigh",
+                    turns=run.MAX_TURNS, steps=run.MAX_STEPS, memory=MEMORY_VERSION,
+                    memory_repo=MEMORY_REPO, reasoning_effort=REASONING_EFFORT,
                     episodes=list(map(list, PLAN)), **run.SETTINGS)
     if path.exists():
         if json.loads(path.read_text()) != settings:
@@ -119,8 +123,10 @@ def planner(url, output, suite, task, seed, mode):
         "--suite", suite, "--task", task, "--seed", seed,
         "--env-endpoint", url, "--sam3-endpoint", url, "--am-endpoint", url,
         "--am-backend", "pi05", "--planner", "codex", "--model", run.MODEL,
+        "--reasoning-effort", REASONING_EFFORT,
         "--codex-sandbox", "read-only", "--memory-profile", "hf",
-        "--memory-version", "GPT_5.5_xhigh", "--max-episode-steps", str(run.MAX_STEPS),
+        "--memory-version", MEMORY_VERSION, "--memory-repo", MEMORY_REPO,
+        "--max-episode-steps", str(run.MAX_STEPS),
         "--max-turns", str(run.MAX_TURNS), "--planner-timeout-s", "5000",
         "--output-dir", output,
     ]
@@ -145,6 +151,7 @@ def bridge(attempt, token, spent, cap):
         server.daemon_threads = False
         server.key = secrets.token_urlsafe(32)
         server.model = MODEL
+        server.reasoning_effort = REASONING_EFFORT
         server.offline = server.require_tools = False
         server.lock = threading.Lock()
         server.token = token
@@ -257,7 +264,7 @@ def main():
         parser.error("--max-usd must be positive")
     mode = "plain" if args.plain else "guided"
     root = run.WORK / "batches" / "vertex100" / mode / run.RUN_TAG
-    print(f"{MODEL} | {mode} | {root}", flush=True)
+    print(f"{MODEL} | {mode} | reasoning={REASONING_EFFORT} | memory={MEMORY_VERSION} | {root}", flush=True)
     if args.action == "status":
         scan(root)
         if paused(root):
