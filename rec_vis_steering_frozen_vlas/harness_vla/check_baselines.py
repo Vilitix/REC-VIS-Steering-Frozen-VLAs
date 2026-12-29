@@ -7,8 +7,9 @@ Both codes run in the same simulator, with the settings of our PI05 and VLS runs
 Each mode plays the same episodes in its own process and saves every action.
     python check_baselines.py run MODE OUT     (MODE is one of MODES)
     python check_baselines.py compare OUT
-    python check_baselines.py same             (guidance off, both codes get the same images)
+    python check_baselines.py same             (both checks, both codes get the same images)
 """
+import copy
 import sys
 import tempfile
 import time
@@ -77,6 +78,9 @@ def vls_service():
 
         def load_policy(self):
             super().load_policy()
+            self.connect()
+
+        def connect(self):
             # Keep the adapter's real geometry code, but on this simulator.
             adapter = LiberoAdapter.__new__(LiberoAdapter)
             adapter._get_current_robosuite_env = lambda: self.env.env
@@ -186,29 +190,52 @@ def run(mode, out):
 
 
 def same():
-    """Guidance off: at each step, give both codes the same images, state and noise."""
+    """At each step, give both codes the same images, state and noise.
+
+    One simulator and one copy of the weights. The harness actions are played.
+    """
     plain = pi05_service().predict
+    original = vls_service()  # before the harness, which replaces VLS's simulator imports
     service = load(harness_service(), EPISODES[0])
-    for suite, task, seed, metric in EPISODES:
-        service.configure(suite, task, seed)
-        obs, _ = service.reset()
-        service.set_reward(metric, fixed_target(service))
-        service.predict(batched(obs))
-        service.subtask(None)
-        identical = predictions = steps = 0
-        success = False
-        while steps < MAX_STEPS and not success:
-            torch.manual_seed(predictions)
-            actions = service.predict(batched(obs))[0]
-            torch.manual_seed(predictions)
-            identical += np.array_equal(actions, plain(service, None)[0])
-            predictions += 1
-            for action in actions:
-                obs, _, success, *_ = service.step(action)
-                steps += 1
-                if success:
-                    break
-        print(f"same images {suite} {task}: identical {identical}/{predictions}, success {success}", flush=True)
+    vls = original.__new__(original)
+    vls.pre, vls.post, vls.env = service.pre, service.post, service.env
+    vls.policy = copy.copy(service.policy)  # same weights, separate VLS state and adapter
+    del vls.policy.select_action  # the copy must call VLS, not the harness's modified version
+    vls.connect()
+
+    for guided in (False, True):
+        for suite, task, seed, metric in EPISODES:
+            service.configure(suite, task, seed)
+            vls.env = service.env
+            vls.policy.reset()
+            obs, _ = service.reset()
+            target = fixed_target(service)
+            service.set_reward(metric, target)
+            if guided:
+                vls.set_reward(metric, target)
+            else:
+                # Steer once, then clear: nothing of the previous reward may remain.
+                service.predict(batched(obs))
+                service.subtask(None)
+            identical = predictions = steps = gap = 0
+            success = False
+            while steps < (GUIDED_STEPS if guided else MAX_STEPS) and not success:
+                torch.manual_seed(predictions)
+                actions = service.predict(batched(obs))[0]
+                torch.manual_seed(predictions)
+                reference = (vls.predict(batched(obs)) if guided else plain(service, None))[0]
+                identical += np.array_equal(actions, reference)
+                gap = max(gap, np.abs(actions - reference).max())
+                predictions += 1
+                for action in actions:
+                    obs, _, success, *_ = service.step(action)
+                    steps += 1
+                    if success:
+                        break
+            if guided:
+                assert service.index == 0, "The stage ended early"
+            print(f"same images, {'fixed reward' if guided else 'guidance off'}, {suite} {task}: "
+                  f"identical {identical}/{predictions}, max gap {gap:.2e}, success {success}", flush=True)
     service.env.close()
 
 

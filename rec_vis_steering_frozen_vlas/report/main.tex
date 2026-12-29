@@ -289,56 +289,61 @@ instruction, to be placed in the basket.}
 \section{Does Harness VLA with VLS match its baselines?}
 \label{sec:combined}
 
-In the combined setup, the Harness planner attaches a reward to each
-$\pi_{0.5}$ call and VLS steers that call. We checked
-that adding VLS to the harness does not change either method. With
-guidance off it must act like plain $\pi_{0.5}$, and with a fixed reward it
-must act like the original VLS code.
+Now that the harness is able to call $\pi_{0.5}$ steered by VLS, it is
+important to do a sanity check. It should not change the two previous modes.
+With guidance off, it must act like plain $\pi_{0.5}$, and with a fixed
+reward throughout the task, it should act like the original VLS code.
 
 \paragraph{Protocol.}
-We removed the LLM and compared predicted actions in the same simulator,
+To do so, we removed the LLM and compared predicted actions in the same simulator,
 with the same seed and checkpoint. We used one task from each of Object
-task, Object position and Goal position, with initial state 1. We set the
+task, Object position and Goal position, with initial state seed 1. We set the
 harness to the settings of our $\pi_{0.5}$ and VLS runs: 10 denoising steps,
 10 actions per prediction, 10 particles, a guidance scale of 80 and FKD
 every 5 steps.
 
 For guidance off, we steered once, cleared the reward, then ran the full
-episode. At each step we gave both codes the same images, state and noise.
-For the fixed reward, each code ran on its own for 60 actions. Both
-maximized the negative distance between the end of the predicted trajectory
-and a point 5\,cm above the first task object (horizontal distance only on
-Goal).
+episode. For the fixed reward, we ran only the first 60 actions (6
+predictions per scene), because guided predictions are much slower. In both
+tests, the two codes shared one simulator and received the same images, state
+and noise at each step.
 
 \begin{table}[htbp]
 \centering
 \small
 \setlength{\tabcolsep}{4pt}
-\begin{tabular}{@{}llr@{}}
+\begin{tabular}{@{}lcc@{}}
 \hline
-Combined setup & Reference & Identical \\
+ & Guidance off & Fixed reward \\
+Scene & vs.\ $\pi_{0.5}$ & vs.\ VLS \\
 \hline
-Guidance off & $\pi_{0.5}$ & 72/72 \\
-Fixed reward & VLS & 17/18 \\
+Object task & 28/28 & 6/6 \\
+Object position & 20/20 & 6/6 \\
+Goal position & 24/24 & 6/6 \\
+\hline
+Total & 72/72 & 18/18 \\
 \hline
 \end{tabular}
-\caption{Predictions that are bitwise identical in the combined setup and
-its reference, over the three scenes.}
+\caption{Sanity check of the combined setup. Each cell gives the number of
+predictions that are exactly the same as those of the original code, out of
+all predictions compared.}
 \label{tab:combined}
 \end{table}
 
 \paragraph{Results.}
-With guidance off, every prediction was identical to $\pi_{0.5}$
-(Table~\ref{tab:combined}). We also ran each code on its own. Both Object
-episodes stayed identical from start to end (48 of 48 predictions), but the
-Goal episodes diverged. There, two runs of $\pi_{0.5}$ also diverged from
-each other, and one failed while the other succeeded. Since identical
-inputs give identical actions, this comes from small differences between
-simulator runs, not from the integration.
+When both codes receive the same image from the simulator at each step, all
+predictions are identical, both with guidance off (72 of 72) and with a fixed
+reward (18 of 18, Table~\ref{tab:combined}). The combined setup therefore
+matches both baselines.
 
-With a fixed reward, 17 of 18 predictions were identical to VLS. The last
-one, on Goal, moved the gripper by at most 0.02\,mm. In two further runs of
-each code on this scene, all predictions were identical.
+For information, we also ran each code in its own simulation, which can give
+slightly different scenes. All predictions stayed identical on Object. On
+Goal, the episodes with guidance off diverged, but so did two runs of plain
+$\pi_{0.5}$. With a fixed reward, we ran the Goal scene four times. All
+predictions were identical in two runs, 5 of 6 in one and 1 of 6 in another,
+with gripper differences of up to 0.45\,mm. Since both codes agree on the
+same images, these differences come from the separate simulations, not from
+the harness.
 
 This check covers the steering code only. It does not test the rewards
 written by the planner, the transitions between reward stages or the lift
