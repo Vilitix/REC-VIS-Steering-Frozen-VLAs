@@ -1,0 +1,30 @@
+{
+  "suite": "libero_object",
+  "task": 2,
+  "seed": 3,
+  "task_language": "Pick the tomato sauce and place it in the basket",
+  "outcome": "success",
+  "success_signal": "top-level terminated=true at step 14",
+  "objects": {
+    "target": "tomato_sauce_1 (red/green cylindrical can with tomato graphics)",
+    "destination": "basket_1 (white-lined woven square basket)"
+  },
+  "localization": {
+    "table_frame": "low table eef_z=0.261 -> table_z~0.0",
+    "tomato_lid_xy": [-0.175, -0.080],
+    "tomato_lid_z": 0.073,
+    "basket_cavity_xy": [-0.06, 0.27],
+    "basket_rim_z": 0.065
+  },
+  "key_events": [
+    "First pi0_pick (step2) reported success=true but grasp was empty (polygon percept lead to a false positive); re-localized, confirmed miss via agentview segment + wrist",
+    "Second pi0_pick (step9) succeeded and carried the can to the basket (Pi0 overshot into carry - salvaged)",
+    "Controlled descent into lined basket stalled at z~0.185 (rim/liner); released while seated in cavity",
+    "terminated fired on the open-gripper retreat at step 14"
+  ],
+  "fragilities": [
+    "Pi0 pick success flag non-authoritative; first attempt reported the can held while it was not - verify with agentview segment",
+    "Lined basket biases descent; release once can body is inside cavity rather than chasing deep floor"
+  ],
+  "finished_at_step": 14
+}

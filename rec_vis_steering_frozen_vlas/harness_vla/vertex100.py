@@ -5,6 +5,7 @@ import json
 import math
 import os
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import time
 from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from rec_vis_steering_frozen_vlas.harness_vla import run_rpent as run
 from rec_vis_steering_frozen_vlas.harness_vla import subtask_vls, vertex_pilot as vertex
@@ -24,12 +26,12 @@ MEMORY_REPO = "RLinf/RPent-memory@da70381c8b105a191d353acf9f5fcb095f89b5c8"
 REASONING_EFFORT = "xhigh"
 MODULE = "rec_vis_steering_frozen_vlas.harness_vla.vertex100"
 SEGMENTATION = "sam3-int8"
-# 25 episodes per suite. Match seeds across perturbations, avoid exploration seed 0.
-PLAN = [(f"libero_{category}_{variant}", task, seed)
-        for task in range(10)
-        for i, category in enumerate(("object", "goal"))
-        for variant in ("task", "swap")
-        for seed in range(1, 3 + int(task % 2 == i))]
+# Match vertex_pilot --batch in seed-first order, including exploration seed 0.
+PLAN = [(f"libero_{base}_{variant}", task, seed)
+        for seed in range(vertex.BATCH["EPISODES_PER_TASK"])
+        for base in vertex.BATCH["BASE_SUITES"]
+        for variant in vertex.BATCH["PERTURBATIONS"]
+        for task in vertex.BATCH["TASKS"]]
 MAX_ATTEMPTS = 3
 
 
@@ -46,12 +48,13 @@ def atomic_json(path, data):
     tmp.replace(path)
 
 
-def manifest(root, plain):
+def manifest(root, plain, *, plan=None, effort=REASONING_EFFORT):
+    plan = PLAN if plan is None else plan
     path = root / "config.json"
-    settings = dict(version=1, model=MODEL, plain=plain, segmentation=SEGMENTATION,
+    settings = dict(version=2, max_reminders=vertex.MAX_REMINDERS, model=MODEL, plain=plain, segmentation=SEGMENTATION,
                     turns=run.MAX_TURNS, steps=run.MAX_STEPS, memory=MEMORY_VERSION,
-                    memory_repo=MEMORY_REPO, reasoning_effort=REASONING_EFFORT,
-                    episodes=list(map(list, PLAN)), **run.SETTINGS)
+                    memory_repo=MEMORY_REPO, reasoning_effort=effort,
+                    episodes=list(map(list, plan)), **run.SETTINGS)
     if path.exists():
         if json.loads(path.read_text()) != settings:
             raise SystemExit(f"Settings mismatch in {path}. Refusing to combine runs.")
@@ -63,7 +66,8 @@ def manifest(root, plain):
 
 def usage(attempt):
     path = attempt / "usage.jsonl"
-    totals = dict(calls=0, input=0, cached=0, output=0, provider_s=0., usd=0.)
+    totals = dict(retries=0, retried_turns=0, recovered_turns=0, exhausted_turns=0,
+                  calls=0, input=0, cached=0, output=0, provider_s=0., usd=0.)
     if path.exists():
         for line in path.read_bytes().splitlines():
             try:
@@ -73,6 +77,12 @@ def usage(attempt):
                 print(f"Incomplete usage record in {path}. Cost may be understated.")
                 continue
             u = entry["usage"]
+            retry = entry.get("retry", 0)
+            if retry:
+                totals["retries"] += 1
+                totals["retried_turns"] += int(retry == 1)
+                totals["recovered_turns"] += int(entry["tool_called"])
+                totals["exhausted_turns"] += int(retry == vertex.MAX_REMINDERS and not entry["tool_called"])
             totals["calls"] += 1
             totals["input"] += u["prompt_tokens"]
             totals["cached"] += (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
@@ -84,10 +94,11 @@ def usage(attempt):
     return totals
 
 
-def scan(root, save=False):
+def scan(root, save=False, *, plan=None):
     """RPent writes result.json atomically. CSV files can always be rebuilt."""
-    completed, costs = {}, []
-    for episode in PLAN:
+    plan = PLAN if plan is None else plan
+    completed, costs, retries = {}, [], []
+    for episode in plan:
         name = episode_name(episode)
         for attempt in sorted((root / "attempts" / name).glob("*")):
             path = attempt / "planner/result.json"
@@ -95,21 +106,34 @@ def scan(root, save=False):
                 row = run.read_result(path, episode)
             except (json.JSONDecodeError, KeyError, TypeError, UnicodeDecodeError):
                 row = None
-            if row:
-                completed.setdefault(episode, row)
-            costs.append(dict(episode=name, attempt=attempt.name, valid=bool(row), **usage(attempt)))
+            stats = usage(attempt)
+            if row and episode not in completed:
+                completed[episode] = row
+                retries.append(dict(suite=row["suite"], task=row["task"], seed=row["seed"],
+                                    success=row["success"], **{key: stats[key] for key in
+                                    ("retries", "retried_turns", "recovered_turns", "exhausted_turns")}))
+            costs.append(dict(episode=name, attempt=attempt.name, valid=bool(row), **stats))
+    summary = {k: sum(row[k] for row in retries) for k in
+               ("retries", "retried_turns", "recovered_turns", "exhausted_turns")}
+    summary.update(episodes=len(retries), episodes_with_retries=sum(r["retries"] > 0 for r in retries),
+                   all_attempt_retries=sum(c["retries"] for c in costs))
     if save:
+        if retries:
+            write_csv(root / "retries.csv", list(retries[0]), retries)
+        atomic_json(root / "retry_summary.json", summary)
         run.save_scores(root, completed)
         if costs:
             write_csv(root / "cost.csv", list(costs[0]), costs)
     spent = sum(row["usd"] for row in costs)
     wins = sum(r["success"] for r in completed.values())
-    print(f"{len(completed)}/{len(PLAN)} complete | {wins} successes | "
+    print(f"{len(completed)}/{len(plan)} complete | {wins} successes | "
+          f"{summary['retries']} retries in {summary['episodes_with_retries']} episodes | "
+          f"{summary['recovered_turns']}/{summary['retried_turns']} turns recovered | "
           f"{len(costs)} attempts | estimated Vertex spend ${spent:.4f}", flush=True)
     return completed, spent
 
 
-def planner(url, output, suite, task, seed, mode):
+def planner(url, output, suite, task, seed, mode, effort=REASONING_EFFORT):
     """One fresh RPent/Codex process. Vertex credentials stay in the supervisor."""
     from robots.libero import tools
     from robots.libero.prompts import evaluate
@@ -123,7 +147,7 @@ def planner(url, output, suite, task, seed, mode):
         "--suite", suite, "--task", task, "--seed", seed,
         "--env-endpoint", url, "--sam3-endpoint", url, "--am-endpoint", url,
         "--am-backend", "pi05", "--planner", "codex", "--model", run.MODEL,
-        "--reasoning-effort", REASONING_EFFORT,
+        "--reasoning-effort", effort,
         "--codex-sandbox", "read-only", "--memory-profile", "hf",
         "--memory-version", MEMORY_VERSION, "--memory-repo", MEMORY_REPO,
         "--max-episode-steps", str(run.MAX_STEPS),
@@ -145,14 +169,15 @@ class Handler(vertex.Handler):
 
 
 @contextmanager
-def bridge(attempt, token, spent, cap):
+def bridge(attempt, token, spent, cap, effort):
     # A late response after interruption must never be charged to another attempt.
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.daemon_threads = False
         server.key = secrets.token_urlsafe(32)
         server.model = MODEL
-        server.reasoning_effort = REASONING_EFFORT
+        server.reasoning_effort = effort
         server.offline = server.require_tools = False
+        server.reminders = True
         server.lock = threading.Lock()
         server.token = token
         server.folder = attempt
@@ -167,14 +192,18 @@ def bridge(attempt, token, spent, cap):
             thread.join()
 
 
-def execute(root, attempt, url, episode, plain, token, spent, cap):
-    home = attempt / "codex"
-    home.mkdir(parents=True)
+def execute(root, attempt, url, episode, plain, token, spent, cap, effort):
+    # Isolate Codex for each episode without retaining a plugin cache per attempt.
+    with TemporaryDirectory(prefix="vertex-codex-") as home:
+        return run_planner(root, attempt, url, episode, plain, token, spent, cap, Path(home), effort)
+
+
+def run_planner(root, attempt, url, episode, plain, token, spent, cap, home, effort):
     (home / "config.toml").write_text(
         '[shell_environment_policy]\nexclude = ["*KEY*", "*TOKEN*", "*SECRET*"]\n')
     cmd = [sys.executable, "-u", "-m", MODULE, "_planner", url, str(attempt / "planner"),
-           *map(str, episode), "plain" if plain else "guided"]
-    with bridge(attempt, token, spent, cap) as server, (attempt / "planner.log").open("w") as log:
+           *map(str, episode), "plain" if plain else "guided", effort]
+    with bridge(attempt, token, spent, cap, effort) as server, (attempt / "planner.log").open("w") as log:
         env = dict(os.environ, CODEX_API_KEY=server.key, CODEX_HOME=str(home),
                    CODEX_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1", CODEX_MODEL=run.MODEL)
         with subprocess.Popen(cmd, cwd=run.ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
@@ -200,16 +229,17 @@ def paused(root):
     return (root / "PAUSE").exists() or (root / "STOP").exists()
 
 
-def batch(root, plain, cap):
-    manifest(root, plain)
-    completed, spent = scan(root, save=True)
+def batch(root, plain, cap, *, plan=None, effort=REASONING_EFFORT):
+    plan = PLAN if plan is None else plan
+    manifest(root, plain, plan=plan, effort=effort)
+    completed, spent = scan(root, save=True, plan=plan)
     failures = 0
-    while len(completed) < len(PLAN) and not paused(root):
+    while len(completed) < len(plan) and not paused(root):
         try:
             if spent >= cap:
                 raise SystemExit("Vertex spending threshold reached.")
             token = vertex.credentials()
-            pending = [ep for ep in PLAN if ep not in completed]
+            pending = [ep for ep in plan if ep not in completed]
             service = root / "services" / run.timestamp()
             with run.simulator_service(SEGMENTATION, pending[0], service, server="subtask_vls") as (rpc, url):
                 for episode in pending:
@@ -217,14 +247,16 @@ def batch(root, plain, cap):
                         return
                     if spent >= cap:
                         raise SystemExit("Vertex spending threshold reached.")
+                    if shutil.disk_usage(root).free < 512 * 1024**2:
+                        raise SystemExit("Less than 512 MiB free. Free disk space and relaunch to resume.")
                     rpc.call("env.configure", args=episode, timeout_s=450)
                     if paused(root):
                         return
                     attempt = root / "attempts" / episode_name(episode) / run.timestamp()
                     attempt.mkdir(parents=True)
-                    print(f"[{len(completed)+1}/{len(PLAN)}] {episode} | {attempt}", flush=True)
-                    error = execute(root, attempt, url, episode, plain, token, spent, cap)
-                    completed, spent = scan(root, save=True)
+                    print(f"[{len(completed)+1}/{len(plan)}] {episode} | {attempt}", flush=True)
+                    error = execute(root, attempt, url, episode, plain, token, spent, cap, effort)
+                    completed, spent = scan(root, save=True, plan=plan)
                     if paused(root):
                         return
                     if error == 401:
@@ -236,7 +268,7 @@ def batch(root, plain, cap):
                     failures = 0
         except Exception as exc:
             # Retry a lost connection or failed GPU service with new ADC and simulator.
-            completed, spent = scan(root, save=True)
+            completed, spent = scan(root, save=True, plan=plan)
             failures += 1
             print(f"{type(exc).__name__}: {exc}", flush=True)
             if paused(root):
@@ -257,16 +289,25 @@ def main():
         epilog="Run again to resume. Pause finishes this episode. Stop interrupts it. "
                "Status reads local checkpoints without contacting Vertex.")
     parser.add_argument("action", choices=("run", "status", "pause", "stop"), default="run", nargs="?")
+    parser.add_argument("--report50", action="store_true", help="Run the report subset with seeds 1–5")
+    parser.add_argument("--medium", action="store_true", help="Request medium reasoning in a separate batch")
     parser.add_argument("--plain", action="store_true")
     parser.add_argument("--max-usd", type=float, default=math.inf, help="Stop at estimated cumulative USD")
     args = parser.parse_args()
     if not args.max_usd > 0:
         parser.error("--max-usd must be positive")
     mode = "plain" if args.plain else "guided"
-    root = run.WORK / "batches" / "vertex100" / mode / run.RUN_TAG
-    print(f"{MODEL} | {mode} | reasoning={REASONING_EFFORT} | memory={MEMORY_VERSION} | {root}", flush=True)
+    plan = [ep for ep in PLAN if 1 <= ep[2] <= 5] if args.report50 else PLAN
+    cohort = "vertex50-toolcall" if args.report50 else "vertex100"
+    effort = "medium" if args.medium else REASONING_EFFORT
+    if args.medium:
+        cohort += "-medium"
+    root = run.WORK / "batches" / cohort / mode / run.RUN_TAG
+    print(f"{MODEL} | {mode} | reasoning={effort} | memory={MEMORY_VERSION} | {root}", flush=True)
     if args.action == "status":
-        scan(root)
+        from rec_vis_steering_frozen_vlas.harness_vla.retry_report import report
+        completed, _ = scan(root, plan=plan)
+        print("Codex transcript check", json.dumps(report(completed)))
         if paused(root):
             print("Stop requested." if (root / "STOP").exists() else "Pause requested.")
         return
@@ -284,7 +325,7 @@ def main():
             (root / flag).unlink(missing_ok=True)
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, lambda *_: (root / "STOP").touch())
-        batch(root, args.plain, args.max_usd)
+        batch(root, args.plain, args.max_usd, plan=plan, effort=effort)
         if paused(root):
             print("Paused. Repeat the launch command to resume.")
 

@@ -211,7 +211,7 @@ class Handler(BaseHTTPRequestHandler):
         with (self.server.folder / name).open("a") as f:
             print(json.dumps(entry), file=f)
 
-    def ask(self, payload):
+    def ask(self, payload, retry=0):
         """Call Vertex once. On an HTTP error, forward the status to Codex and return None."""
         with self.server.lock:
             if self.server.spent >= self.server.stop_at:
@@ -231,6 +231,9 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.lock:
             self.record("usage.jsonl", dict(seconds=time.monotonic()-t, usage=reply["usage"],
                                             model=self.server.model, usd=charge,
+                                            retry=retry, tool_called=bool(reply["choices"][0]["message"].get("tool_calls")),
+                                            reasoning_effort=payload.get("reasoning_effort"),
+                                            reasoning_observed=bool(reply["choices"][0]["message"].get("reasoning_content")),
                                             tool_choice=payload.get("tool_choice", "auto"),
                                             finish_reason=reply["choices"][0].get("finish_reason")))
             self.server.spent += charge - 0.34
@@ -257,29 +260,19 @@ class Handler(BaseHTTPRequestHandler):
             reply = dict(choices=[dict(message=dict(content="OK"))],
                          usage=dict(prompt_tokens=5, completion_tokens=1, total_tokens=6))
         else:
-            with self.server.lock:
-                if self.server.spent >= self.server.stop_at:
-                    return self.send_error(402, "Pilot spending threshold reached")
-                # Keep a conservative reservation if a request fails without usage.
-                self.server.spent += 0.34
-            t = time.monotonic()
-            res = httpx.post(URL + "/chat/completions", json=payload, timeout=160,
-                             headers={"Authorization": "Bearer " + self.server.token()})
-            if res.status_code != 200:
-                print("Vertex error", res.status_code, res.text[:250], flush=True)
-                return self.send_error(res.status_code)
-            reply = res.json()
-            charge = usd(reply["usage"], self.server.model)
-            with self.server.lock:
-                with (self.server.folder / "usage.jsonl").open("a") as f:
-                    print(json.dumps(dict(seconds=time.monotonic()-t, usage=reply["usage"],
-                                          model=self.server.model, usd=charge,
-                                          reasoning_effort=effort,
-                                          reasoning_observed=bool(reply["choices"][0]["message"].get("reasoning_content")),
-                                          tool_choice=payload.get("tool_choice", "auto"),
-                                          finish_reason=reply["choices"][0].get("finish_reason"))), file=f)
-                self.server.spent += charge - 0.34
-                print(f"Vertex estimated total ${self.server.spent:.4f}", flush=True)
+            if self.server.reminders:
+                retry = 0
+
+                def log_reminder(entry):
+                    nonlocal retry
+                    retry = entry["attempt"]
+                    self.record("reminders.jsonl", entry)
+
+                reply = require_tool_call(payload, lambda body: self.ask(body, retry), log_reminder)
+            else:
+                reply = self.ask(payload)
+            if reply is None:
+                return
         stream = list(events(reply, names))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -327,6 +320,7 @@ def main(offline=False, matched=False, require_tools=False, batch=False):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.model = FLASH_1017 if matched or require_tools else MODEL
     server.require_tools = require_tools
+    server.reminders = batch
     server.lock = threading.Lock()
     server.stop_at = 0.45 if matched or require_tools else float("inf")
     server.spent = 0 if offline else save_costs(folder, server.model)

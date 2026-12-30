@@ -3,14 +3,16 @@ import csv
 import json
 import math
 import unittest
-from collections import Counter
 from contextlib import nullcontext, redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from rec_vis_steering_frozen_vlas.harness_vla import vertex100 as batch
+from rec_vis_steering_frozen_vlas.harness_vla.retry_report import received_retries
 
 
 def result(attempt, episode, valid=True, success=False):
@@ -23,13 +25,106 @@ def result(attempt, episode, valid=True, success=False):
 
 
 class VertexBatchTest(unittest.TestCase):
-    def test_schedule(self):
-        self.assertEqual(len(set(batch.PLAN)), 100)
-        self.assertEqual(Counter(s for s, _, _ in batch.PLAN), {
-            f"libero_{base}_{kind}": 25 for base in ("object", "goal") for kind in ("task", "swap")})
-        self.assertEqual(len(set((s, t) for s, t, _ in batch.PLAN)), 40)
-        self.assertEqual({(s.rsplit("_", 1)[0], t, i) for s, t, i in batch.PLAN if s.endswith("task")},
-                         {(s.rsplit("_", 1)[0], t, i) for s, t, i in batch.PLAN if s.endswith("swap")})
+    def test_exclude_retries_after_planner_exit(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "planner").mkdir()
+            transcript = root / "planner/transcript_test.json"
+            usage = [dict(retry=i, tool_called=i > 0, usage=dict(prompt_tokens=n, completion_tokens=5))
+                     for i, n in [(0, 10), (1, 15), (0, 30), (0, 60), (1, 70)]]
+            (root / "usage.jsonl").write_text("\n".join(map(json.dumps, usage)))
+            stats = dict(usage_observed=True, total_input_tokens=45, total_output_tokens=10)
+            transcript.write_text(json.dumps(dict(stats=stats)))
+            self.assertEqual(received_retries(root),
+                             dict(received_retries=1, recovered_turns=1, undelivered_retries=1))
+            stats["total_output_tokens"] = 11
+            transcript.write_text(json.dumps(dict(stats=stats)))
+            self.assertIsNone(received_retries(root))
+
+    def test_adapter_retries_and_counts_only_scored_attempts(self):
+        episode = batch.PLAN[0]
+        request = json.dumps(dict(input=[], tools=[dict(type="function", name="release")])).encode()
+
+        def response(tool):
+            message = dict(content="Releasing.")
+            if tool:
+                message["tool_calls"] = [dict(id="call", function=dict(name="release", arguments="{}"))]
+            reply = dict(choices=[dict(message=message, finish_reason="tool_calls" if tool else "stop")],
+                         usage=dict(prompt_tokens=100, completion_tokens=20, total_tokens=120))
+            return Mock(status_code=200, json=lambda: reply)
+
+        with (TemporaryDirectory() as tmp, redirect_stdout(StringIO()),
+              patch.object(batch.vertex.httpx, "post") as post):
+            root = Path(tmp)
+            parent = root / "attempts" / batch.episode_name(episode)
+            handler = batch.Handler.__new__(batch.Handler)
+            handler.server = SimpleNamespace(key="test", offline=False, reminders=True, require_tools=False,
+                token=lambda: "offline", model=batch.MODEL, reasoning_effort="xhigh",
+                spent=0, stop_at=math.inf, lock=Lock())
+            handler.path = "/v1/responses"
+            handler.headers = {"Content-Length": str(len(request)), "Authorization": "Bearer test"}
+            handler.send_response = handler.send_header = handler.end_headers = Mock()
+            for attempt, replies in [("a", [False, True]), ("b", [True]), ("b", [False, False, True]),
+                                     ("b", [False] * 4)]:
+                folder = parent / attempt
+                folder.mkdir(parents=True, exist_ok=True)
+                handler.server.folder = folder
+                handler.rfile, handler.wfile = BytesIO(request), BytesIO()
+                post.reset_mock()
+                post.side_effect = [response(flag) for flag in replies]
+                handler.do_POST()
+                self.assertEqual(post.call_count, len(replies))
+                if len(replies) > 1:
+                    self.assertEqual(post.call_args.kwargs["json"]["messages"][-1]["content"],
+                                     batch.vertex.REMINDER)
+                self.assertEqual(b'"function_call"' in handler.wfile.getvalue(), replies[-1])
+            result(folder, episode)
+            batch.scan(root, save=True, plan=[episode])
+            self.assertEqual(json.loads((root / "retry_summary.json").read_text()),
+                             dict(episodes=1, episodes_with_retries=1, retries=5, retried_turns=2,
+                                  recovered_turns=1, exhausted_turns=1, all_attempt_retries=6))
+            self.assertEqual(len((folder / "reminders.jsonl").read_text().splitlines()), 5)
+            self.assertEqual(batch.usage(folder)["calls"], 8)
+
+    def test_schedule_matches_harness_object100(self):
+        expected = [(suite, task, seed) for seed in range(10)
+                    for suite in ("libero_object_task", "libero_object_swap")
+                    for task in range(5)]
+        self.assertEqual(batch.PLAN, expected)
+        with patch.multiple(batch.run, schedule=batch.run.schedule, **batch.vertex.BATCH):
+            batch.vertex.configure_batch()
+            self.assertEqual(batch.PLAN, batch.run.schedule())
+
+    def test_report50_launch_and_resume(self):
+        expected = [(suite, task, seed) for seed in range(1, 6)
+                    for suite in ("libero_object_task", "libero_object_swap")
+                    for task in range(5)]
+        calls = []
+
+        def execute(root, attempt, url, episode, *args):
+            calls.append(episode)
+            result(attempt, episode)
+
+        with (TemporaryDirectory() as tmp, redirect_stdout(StringIO()),
+              patch.object(batch.run, "WORK", Path(tmp)),
+              patch("sys.argv", ["vertex100", "--report50"]), patch.object(batch.signal, "signal"),
+              patch.object(batch, "execute", execute), patch.object(batch.vertex, "credentials"),
+              patch.object(batch.run, "simulator_service", return_value=nullcontext((Mock(), "local")))):
+            batch.main()
+            batch.main()
+            self.assertEqual(calls, expected)
+            root = Path(tmp) / "batches" / "vertex50-toolcall" / "guided" / batch.run.RUN_TAG
+            config = json.loads((root / "config.json").read_text())
+            self.assertEqual(config["episodes"], list(map(list, expected)))
+            self.assertEqual(config["reasoning_effort"], "xhigh")
+            calls.clear()
+            with patch("sys.argv", ["vertex100", "--report50", "--medium"]):
+                batch.main()
+                batch.main()
+            self.assertEqual(calls, expected)
+            medium = Path(tmp) / "batches" / "vertex50-toolcall-medium" / "guided" / batch.run.RUN_TAG
+            self.assertEqual(json.loads((medium / "config.json").read_text()),
+                             dict(config, reasoning_effort="medium"))
 
     def test_pause_resume_and_retry(self):
         calls = []
