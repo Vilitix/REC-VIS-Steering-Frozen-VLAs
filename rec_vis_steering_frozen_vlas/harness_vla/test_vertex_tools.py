@@ -94,6 +94,12 @@ class InterfaceTest(unittest.TestCase):
             experiment.main()
             root = Path(tmp) / "batches" / "vertex50-required" / "guided" / batch.run.RUN_TAG
             self.assertEqual(json.loads((root / "interface.json").read_text())["tool_choice"], "required")
-            run.assert_called_once_with(root, False, float("inf"), plan=expected)
+            run.assert_called_once_with(root, False, float("inf"), plan=expected, effort="xhigh")
+            run.reset_mock()
+            with patch("sys.argv", ["vertex_tools", "--medium"]):
+                experiment.main()
+            medium = Path(tmp) / "batches" / "vertex50-required-medium" / "guided" / batch.run.RUN_TAG
+            run.assert_called_once_with(medium, False, float("inf"), plan=expected, effort="medium")
+            self.assertEqual((root / "interface.json").read_bytes(), (medium / "interface.json").read_bytes())
             self.assertIs(batch.Handler, experiment.RequiredHandler)
             self.assertEqual(batch.MODULE, experiment.MODULE)

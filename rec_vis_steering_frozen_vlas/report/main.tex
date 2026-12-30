@@ -143,7 +143,7 @@ the published mean over these four conditions.}
 \label{tab:fkd}
 \end{table}
 
-\paragraph{Why selection was skipped.}
+\paragraph{Original FKD scheduling bug.}
 In the released VLS code we tested (commit \texttt{b6e87ed}),
 the $\pi_{0.5}$ sampler passed continuous flow times
 $1,0.9,\ldots,0$ to a scheduler that cast them to integers.
@@ -286,16 +286,33 @@ instruction, to be placed in the basket.}
 \label{tab:harness-fixed}
 \end{table}
 
-\section{Does Harness VLA with VLS match its baselines?}
+\section{Steering contact skills inside Harness VLA}
 \label{sec:combined}
 
-Now that the harness is able to call $\pi_{0.5}$ steered by VLS, it is
-important to do a sanity check. It should not change the two previous modes.
-With guidance off, it must act like plain $\pi_{0.5}$, and with a fixed
-reward throughout the task, it should act like the original VLS code.
+\paragraph{One reward per skill.}
+The planner decides when to call the frozen policy. We extend its two
+contact tools, \texttt{pi0\_pick} and \texttt{pi0\_doubled}, with a
+\texttt{reward\_spec} argument. In the same call as the language instruction,
+DeepSeek supplies one to six ordered goals for the gripper, using the
+current RGB-D observations to estimate targets in world coordinates.
+For example, to pick up a bottle, the planner can ask the gripper to align
+with its centre in $xy$, descend to a grasp point in $xyz$, then lift.
+The reward expires when the tool returns. The planner can then inspect the
+grasp and use scripted tools to carry and release the bottle.
+
+At each replan we advance past goals reached within tolerance (2.5\,cm
+by default). For alignment and approach, the reward is the negative
+distance from the predicted gripper endpoint to the target in two or
+three dimensions. For a lift, it is the negative height shortfall,
+$-\max(0,z_{\rm target}-z_{\rm end})$. While the fingers are at least
+6\,cm apart, we let $\pi_{0.5}$ close them before applying lift guidance.
+Once all goals are reached, the skill continues with unguided predictions
+until its stopping condition. Only simulator termination counts as success.
+
+\subsection{Does the integration preserve the baselines?}
 
 \paragraph{Protocol.}
-To do so, we removed the LLM and compared predicted actions in the same simulator,
+We removed the LLM and compared predicted actions in the same simulator,
 with the same seed and checkpoint. We used one task from each of Object
 task, Object position and Goal position, with initial state seed 1. We set the
 harness to the settings of our $\pi_{0.5}$ and VLS runs: 10 denoising steps,
@@ -348,6 +365,104 @@ the harness.
 This check covers the steering code only. It does not test the rewards
 written by the planner, the transitions between reward stages or the lift
 reward.
+
+\subsection{Does more reasoning improve execution?}
+\label{sec:reasoning}
+
+We ran DeepSeek V4.1 Flash through Codex on the same 50 Object episodes
+as the corrected Harness baseline in Section~\ref{sec:harness}. We changed
+only the requested reasoning effort between the two combined runs.
+Both used the same memory, SAM3 masks, three-reminder rule and 100-tool-call
+limit. For these evaluations we replanned every five actions with five
+denoising steps. VLS used ten particles, a maximum guidance scale of 80,
+adaptive FKD checks after steps 2 and 4, and final selection at step 5.
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrr@{}}
+\hline
+ & Task & Position & Overall \\
+\hline
+Harness, medium & 14/25 & 15/25 & 58\% \\
+Harness + VLS, medium & 18/25 & 14/25 & 64\% \\
+Harness + VLS, xhigh & 15/25 & 14/25 & 58\% \\
+\hline
+\end{tabular}
+\caption{Simulator successes on Object tasks 0--4 and initial states
+1--5. Each row covers the same 25 episodes per perturbation.}
+\label{tab:combined-success}
+\end{table}
+
+At medium effort, adding the reward specification and VLS yielded four
+more successes on task perturbations and one fewer on position
+perturbations (Table~\ref{tab:combined-success}). The two reasoning
+settings agreed on 31 outcomes. Medium alone solved 11 episodes and
+xhigh alone solved eight. The three-success gap is compatible with
+sampling variation (two-sided exact McNemar test, $p=0.648$).
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lrr@{}}
+\hline
+Harness + VLS & Medium & Xhigh \\
+\hline
+Planner turns & 1,831 & 1,655 \\
+Turns missing a tool call & 144 (7.9\%) & 191 (11.5\%) \\
+Extra requests after reminders & 144 & 194 \\
+Episodes requiring a reminder & 38/50 & 40/50 \\
+Mean tokens per initial reply & 850 & 1,284 \\
+Time for 50 episodes & 6\,h 45\,min & 8\,h 03\,min \\
+\hline
+\end{tabular}
+\caption{Planner behaviour by requested reasoning effort. We matched
+Vertex usage to the Codex transcripts and excluded one late xhigh retry
+that arrived after the planner exited. Token counts use the provider's
+completion totals for the first reply of each turn.}
+\label{tab:combined-retries}
+\end{table}
+
+\paragraph{Does the planner overthink?}
+DeepSeek sometimes announced a grasp without calling the tool.
+Reminders recovered every missing call. Three xhigh turns needed two
+reminders, giving 194 retries on 191 turns (Table~\ref{tab:combined-retries}).
+The omission rate was higher at xhigh in 28 episode pairs, higher at
+medium in 21 and tied once. Initial replies averaged more tokens at
+xhigh in 38 pairs. Longer replies and more omissions suggest possible
+overthinking, but token counts include visible text and cannot explain
+the success gap. All 18 medium and 21 xhigh failures reached the
+tool-call limit.
+
+\subsection{Two failure modes in the combined evaluation}
+
+\paragraph{1. Unreliable grasp detection in RPent.}
+The \texttt{pi0\_pick} tool infers a grasp from descent, ascent and
+finger separation without checking object motion. Two xhigh episodes
+under Object task perturbation illustrate the risk.
+
+For milk (task 4, seed 1), the tool reported success after a 10.3\,cm
+rise with a 1.2\,mm finger gap. The camera showed the carton still on
+the table. For ketchup (task 3, seed 2), the gripper lifted the bottle,
+but its 7\,cm descent fell short of the 10\,cm threshold. Despite a
+10.7\,cm rise, the tool ran all 20 chunks and reported failure. These
+errors affect when the planner regains control. The simulator scores
+the episode independently.
+
+\paragraph{2. Off-by-one error in VLS guidance.}
+For $H$ actions, guidance includes the initial pose $P_0$ and ends at
+$P_{H-1}$. FKD scores the trajectory through $P_H$. The last action
+thus affects particle selection but receives zero direct gradient
+from the endpoint reward.
+
+At both $H=5$ and $H=10$, moving 1\,cm toward a target 10\,cm away
+only on the last action gave a remaining distance of 10\,cm for
+guidance and 9\,cm for FKD. Moving one action earlier gave 9\,cm for
+both. Section~\ref{sec:fkd}'s scheduling fix restored FKD resampling
+and ranking. Both reasoning runs retained the indexing error. Its
+effect on success remains unmeasured.
 
 {
 \small

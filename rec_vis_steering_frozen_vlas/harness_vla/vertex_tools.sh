@@ -4,14 +4,16 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 umask 077
 export PATH="$PWD/.data/google-cloud-sdk/bin:$PATH"
-session=vertex50-required-guided
-out="$PWD/rec_vis_steering_frozen_vlas/harness_vla/.rpent/batches/vertex50-required/guided"
+cohort=vertex50-required
 cmd=("$PWD/.venv/bin/python" -u -m rec_vis_steering_frozen_vlas.harness_vla.vertex_tools)
 for arg in "$@"; do
     case "$arg" in
+        --medium) cohort=vertex50-required-medium ;;
         status|pause|stop|-h|--help) exec "${cmd[@]}" "$@" ;;
     esac
 done
+session="$cohort-guided"
+out="$PWD/rec_vis_steering_frozen_vlas/harness_vla/.rpent/batches/$cohort/guided"
 if tmux has-session -t "=$session" 2>/dev/null; then
     echo "Already running in tmux $session"
     exit 0

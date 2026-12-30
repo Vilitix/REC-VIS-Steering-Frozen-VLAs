@@ -109,12 +109,15 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("run", "status", "pause", "stop"), default="run", nargs="?")
+    parser.add_argument("--medium", action="store_true", help="Request medium reasoning in a separate batch")
     parser.add_argument("--max-usd", type=float, default=math.inf, help="Estimated cumulative spend limit")
     args = parser.parse_args()
     if not args.max_usd > 0:
         parser.error("--max-usd must be positive")
-    root = batch.run.WORK / "batches" / COHORT / "guided" / batch.run.RUN_TAG
-    print(f"{root} | {batch.MODEL} | tool_choice=required | {len(PLAN)} episodes", flush=True)
+    effort = "medium" if args.medium else batch.REASONING_EFFORT
+    cohort = COHORT + ("-medium" if args.medium else "")
+    root = batch.run.WORK / "batches" / cohort / "guided" / batch.run.RUN_TAG
+    print(f"{root} | {batch.MODEL} | reasoning={effort} | tool_choice=required | {len(PLAN)} episodes", flush=True)
     if args.action == "status":
         completed, _ = batch.scan(root, plan=PLAN)
         print("Codex transcript check", json.dumps(report(completed)))
@@ -144,7 +147,7 @@ def main():
         # Only this supervisor launches the experimental planner and adapter.
         batch.MODULE = MODULE
         batch.Handler = RequiredHandler
-        batch.batch(root, False, args.max_usd, plan=PLAN)
+        batch.batch(root, False, args.max_usd, plan=PLAN, effort=effort)
 
 
 if __name__ == "__main__":
